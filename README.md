@@ -22,7 +22,7 @@ The application analyzes only the submitted model. It does not connect to a clou
 
 | Layer | Technologies |
 | --- | --- |
-| Backend | Python 3.11+, FastAPI, Pydantic, NetworkX |
+| Backend | Python 3.11, FastAPI, Pydantic, NetworkX |
 | Reporting | ReportLab |
 | Frontend | React, TypeScript, Vite |
 | Graph UI | Cytoscape.js |
@@ -53,11 +53,32 @@ See [Architecture](docs/ARCHITECTURE.md) for module responsibilities and request
 
 The commands below target macOS or Linux. Run them from a project checkout.
 
+The tested runtimes are Python **3.11.9** (`.python-version`), Node.js
+**24.22.2** (`.nvmrc`), and npm **11.19.1** (bundled with that Node installation).
+Use Python 3.11 and Node 24 for this project. Python version managers such as
+pyenv can read `.python-version`; otherwise select Python 3.11.9 explicitly.
+The file does not change a system Python installation.
+
+`requirements.txt` pins the six direct backend dependencies and automatically
+loads `constraints.txt`, which pins the 21 transitive dependencies required by
+the tested environment, including `uvicorn[standard]`. Constraints limit versions
+without forcing optional or platform-specific packages to be installed. They
+exclude pip and setuptools, which are environment tooling. This prevents version
+drift in the tested dependency graph without adding a dependency manager. It is
+not a hash-verified, cross-platform lockfile; other operating systems still need
+clean-install verification. Pinning does not establish that a package is secure.
+
+For the frontend, keep `package.json` and `package-lock.json` together and use
+`npm ci` to install the locked dependency tree. Select Node with `nvm use` from
+the repository root before running npm commands; this avoids accidentally using
+an older system or Homebrew Node executable. No global shell changes are needed.
+
 ### 1. Install backend dependencies
 
 ```bash
 cd /path/to/Cloud_Security
-python3 -m venv .venv
+python3.11 --version  # Expected baseline: Python 3.11.9
+python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
@@ -67,11 +88,13 @@ python -m pip install -r requirements.txt
 Install [NVM](https://github.com/nvm-sh/nvm) first if it is not already available.
 
 ```bash
-cd /path/to/Cloud_Security/frontend
+cd /path/to/Cloud_Security
 source "$NVM_DIR/nvm.sh"
-nvm install 24
-nvm use 24
-npm ci
+nvm install
+nvm use
+node --version  # v24.22.2
+npm --version   # 11.19.1
+npm --prefix frontend ci
 ```
 
 ### 3. Start FastAPI
@@ -91,10 +114,10 @@ The health endpoint is available at `http://127.0.0.1:8000/api/health`.
 In a second terminal:
 
 ```bash
-cd /path/to/Cloud_Security/frontend
+cd /path/to/Cloud_Security
 source "$NVM_DIR/nvm.sh"
-nvm use 24
-npm run dev
+nvm use
+npm --prefix frontend run dev
 ```
 
 Open `http://localhost:5173`. Vite proxies `/api` requests to FastAPI at `http://127.0.0.1:8000`.
@@ -105,18 +128,19 @@ Backend unit tests:
 
 ```bash
 cd /path/to/Cloud_Security
-.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -B -m unittest discover -s tests -v
 ```
 
 Frontend type-check and production build:
 
 ```bash
-cd /path/to/Cloud_Security/frontend
+cd /path/to/Cloud_Security
 source "$NVM_DIR/nvm.sh"
-nvm use 24
-npx tsc --noEmit
-npm run build
+nvm use
+npm --prefix frontend run build
 ```
+
+The build script includes `tsc --noEmit` before Vite; it does not run lint checks.
 
 ## Custom JSON format
 

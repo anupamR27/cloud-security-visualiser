@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from fastapi.testclient import TestClient
@@ -128,6 +129,41 @@ class ScanApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json(), {"detail": "Unknown scenario: missing"})
+
+    def test_scenario_id_length_boundaries(self) -> None:
+        for length in (128, 129):
+            with self.subTest(length=length):
+                scenario_id = "x" * length
+                body = json.dumps({"scenario_id": scenario_id}).encode("utf-8")
+                self.assertLess(len(body), 524288)
+                response = self.client.post(
+                    "/api/scan", content=body,
+                    headers={"Content-Type": "application/json"},
+                )
+
+                if length == 128:
+                    self.assertEqual(response.status_code, 404)
+                    self.assertEqual(
+                        response.json(), {"detail": f"Unknown scenario: {scenario_id}"}
+                    )
+                else:
+                    self.assertEqual(response.status_code, 422)
+                    errors = response.json()["detail"]
+                    self.assertEqual(len(errors), 1)
+                    self.assertEqual(errors[0]["loc"], ["body", "scenario_id"])
+                    self.assertEqual(errors[0]["type"], "string_too_long")
+                    self.assertEqual(errors[0]["ctx"]["max_length"], 128)
+
+    def test_rejects_unexpected_scan_request_field(self) -> None:
+        response = self.client.post(
+            "/api/scan", json={"scenario_id": "secure", "unexpected": True}
+        )
+
+        self.assertEqual(response.status_code, 422)
+        errors = response.json()["detail"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["loc"], ["body", "unexpected"])
+        self.assertEqual(errors[0]["type"], "extra_forbidden")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
-fastapi
-httpx
-networkx
-pydantic
-reportlab
-uvicorn[standard]
+-c constraints.txt
+
+fastapi==0.143.1
+httpx==0.28.1
+networkx==3.6.1
+pydantic==2.14.1
+reportlab==5.1.0
+uvicorn[standard]==0.54.0

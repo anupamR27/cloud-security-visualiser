@@ -1,6 +1,6 @@
 from typing import Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 MAX_SCENARIO_NODES = 100
@@ -8,25 +8,31 @@ MAX_SCENARIO_EDGES = 500
 
 
 class Node(BaseModel):
-    id: str
-    name: str
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(max_length=128)
+    name: str = Field(max_length=512)
     type: Literal["internet", "compute", "database"]
     public: bool
     sensitive: bool
 
 
 class Edge(BaseModel):
-    source: str
-    target: str
-    protocol: str
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(max_length=128)
+    target: str = Field(max_length=128)
+    protocol: str = Field(max_length=32)
     port: int = Field(ge=1, le=65535)
-    reason: str
+    reason: str = Field(max_length=2000)
 
 
 class Scenario(BaseModel):
-    id: str
-    name: str
-    description: str
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(max_length=128)
+    name: str = Field(max_length=512)
+    description: str = Field(max_length=20000)
     nodes: list[Node] = Field(max_length=MAX_SCENARIO_NODES)
     edges: list[Edge] = Field(max_length=MAX_SCENARIO_EDGES)
 
@@ -67,4 +73,6 @@ class Finding(BaseModel):
 
 
 class ScanRequest(BaseModel):
-    scenario_id: str
+    model_config = ConfigDict(extra="forbid")
+
+    scenario_id: str = Field(max_length=128)

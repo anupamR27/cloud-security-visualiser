@@ -1,5 +1,7 @@
 import networkx as nx
 from fastapi import FastAPI, HTTPException, Response
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from attack_paths import find_sensitive_attack_path
 from graph_builder import build_graph
@@ -14,7 +16,67 @@ from security_rules import (
 )
 
 
+MAX_REQUEST_BODY_BYTES = 512 * 1024
+
+
+class RequestSizeLimitMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        rejection = JSONResponse(
+            {"detail": "Request body exceeds the maximum size of 524288 bytes."},
+            status_code=413,
+        )
+        limit = str(MAX_REQUEST_BODY_BYTES).encode("ascii")
+        for name, value in scope.get("headers", []):
+            if name.lower() == b"content-length":
+                value = value.strip(b" \t")
+                if value.isdigit():
+                    # Compare decimal digits without converting an unbounded integer.
+                    value = value.lstrip(b"0")
+                    if (len(value), value) > (len(limit), limit):
+                        await rejection(scope, receive, send)
+                        return
+
+        # Validate the whole bounded body before even bodyless endpoints can run.
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > MAX_REQUEST_BODY_BYTES:
+                await rejection(scope, receive, send)
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        body_sent = False
+
+        async def replay_receive() -> Message:
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                message = {
+                    "type": "http.request",
+                    "body": bytes(body),
+                    "more_body": False,
+                }
+                body.clear()
+                return message
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+
 app = FastAPI()
+app.add_middleware(RequestSizeLimitMiddleware)
 
 
 def serialize_graph(
