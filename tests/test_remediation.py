@@ -1,4 +1,6 @@
 import unittest
+
+from rate_limit_test_support import isolate_rate_limits
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -9,6 +11,9 @@ from remediation import remediate_scenario
 
 
 class RemediationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        isolate_rate_limits(self)
+
     client = TestClient(app)
 
     def scenario_with_edges(self, edges: list[dict[str, object]]) -> Scenario:

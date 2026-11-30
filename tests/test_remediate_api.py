@@ -1,5 +1,7 @@
 import copy
 import unittest
+
+from rate_limit_test_support import isolate_rate_limits
 from unittest.mock import ANY, Mock, call, patch
 
 from fastapi.testclient import TestClient
@@ -13,6 +15,7 @@ class RemediateApiTests(unittest.TestCase):
     client = TestClient(app)
 
     def setUp(self) -> None:
+        isolate_rate_limits(self)
         self.vulnerable_scenario = {
             "id": "custom-vulnerable",
             "name": "Custom vulnerable infrastructure",

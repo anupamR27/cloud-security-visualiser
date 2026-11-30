@@ -104,10 +104,88 @@ In the first terminal:
 ```bash
 cd /path/to/Cloud_Security
 source .venv/bin/activate
-python -m uvicorn main:app --host 127.0.0.1 --port 8000
+python -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
 
 The health endpoint is available at `http://127.0.0.1:8000/api/health`.
+
+### Abuse protection and PDF admission
+
+Use exactly **one Uvicorn worker**. The limiter and PDF guard share state only
+within one process; additional workers would each have independent allowances.
+
+| Endpoint | Requests per client in a rolling 60-second window |
+| --- | ---: |
+| `/api/scan` | 30 |
+| `/api/validate` | 10 |
+| `/api/scan-custom` | 10 |
+| `/api/remediate` | 5 |
+| `/api/report` | 2, with at least 30 seconds between admissions |
+
+There is also a **120-request rolling-minute service-wide cap across all clients**
+and a separate **30-request rolling-minute aggregate cap for unknown clients**.
+Unknown clients share the endpoint allowances as well. Only `GET /api/health` is
+exempt from rate accounting; its request body still passes the 512 KiB check.
+Other paths use the global fallback. Endpoint buckets also cover other HTTP
+methods and trailing-slash variants. CORS preflight accounting must be reviewed
+in Phase 4; no preflight exemption or CORS configuration is introduced here.
+
+The limiter checks service-wide capacity first, then the unknown aggregate gate
+when applicable, then the endpoint gate. Passing a gate consumes its allowance,
+even if a later gate or endpoint rejects the request. There are no refunds for
+413, 422, 404, 500, or PDF-busy 503 responses. Rejection at a gate does not extend
+that gate's window. Windows expire timestamps at exactly 60 seconds.
+
+Rate rejection returns HTTP **429**, JSON
+`{"detail":"Too many requests. Please retry later."}`, and an integer
+`Retry-After` in seconds, rounded up from the blocking gate's next eligible time.
+It runs before body collection: an already rate-limited oversized request gets
+429; otherwise the existing size middleware returns 413. The frontend currently
+shows a generic error rather than interpreting `Retry-After`.
+
+Only one report-generation pipeline (including remediation and verification)
+can run per process. Competing requests receive HTTP **503**, `Retry-After: 30`,
+and JSON `{"detail":"A security report is already being generated. Please retry later."}`.
+The guard has no waiting queue. Its request-local reservation starts pending,
+becomes running when the synchronous endpoint claims it, and closes when that
+worker finishes. Request cancellation releases only pending reservations; a
+running worker releases its own guard in `finally`, including on failure. A
+cancelled request cannot release a newer request's guard. Retry hints do not
+guarantee capacity will be available when the client retries.
+
+**Client identity and pending Phase 9 verification:** the application ignores raw
+forwarding headers and defaults `app.state.trust_client_address` to `False`, so
+all requests use the shared unknown identity until the operator explicitly
+trusts the ASGI address source. With that flag enabled before serving, it accepts
+validated IPv4/IPv6 transport-peer addresses and normalizes IPv4-mapped IPv6.
+Missing, invalid, and scoped addresses remain unknown. A valid transport-peer IP
+is not proof of an end user's identity. Shared NAT/proxy addresses share quotas.
+
+For a direct local connection only, the explicit opt-in startup command is:
+
+```bash
+python -c 'import main, uvicorn; main.app.state.trust_client_address = True; uvicorn.run(main.app, host="127.0.0.1", port=8000, workers=1, proxy_headers=False)'
+```
+
+Do not enable proxy-header trust for arbitrary senders or use
+`--forwarded-allow-ips="*"` without a verified trust model. During authorized
+Phase 9 deployment, establish the actual Render transport peer and proxy chain,
+verify whether direct backend access is possible, and determine how the edge
+handles supplied forwarding headers. Test two known client networks and forged
+headers, configure only the verified trust boundary, and repeat the tests.
+**Render client-IP trust is not verified.** Keep unknown-client mode if that
+verification cannot establish a trustworthy end-user address.
+
+Storage is bounded to 1,024 identified clients, five fixed endpoint buckets per
+client, and separate bounded global/unknown state. Inactive client records expire
+after their last admitted timestamp ages out. New identities receive 429 when
+the table is full; active records are not evicted to provide fresh quotas.
+
+These in-memory protections reset on restarts and Render cold starts. They are
+an intentional ₹0 compromise, not a distributed limiter or complete DDoS defense.
+The 120/minute cap is an initial policy, **not a measured Render capacity guarantee**.
+One abusive client can exhaust shared service capacity. These controls do not
+fully address slow uploads, network exhaustion, or aggregate memory/CPU pressure.
 
 ### 4. Start Vite
 

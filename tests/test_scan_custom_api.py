@@ -1,6 +1,8 @@
 import copy
 import unittest
 
+from rate_limit_test_support import isolate_rate_limits
+
 from fastapi.testclient import TestClient
 
 from main import app
@@ -10,6 +12,7 @@ class ScanCustomApiTests(unittest.TestCase):
     client = TestClient(app)
 
     def setUp(self) -> None:
+        isolate_rate_limits(self)
         self.vulnerable_scenario = {
             "id": "custom-vulnerable",
             "name": "Custom vulnerable infrastructure",

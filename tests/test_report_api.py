@@ -1,14 +1,23 @@
+import asyncio
 import copy
+import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+from rate_limit_test_support import isolate_rate_limits
 from unittest.mock import ANY, Mock, call, patch
 
 from fastapi.testclient import TestClient
+import fastapi.routing
 
 import main
 from main import app
+from rate_limiting import RateLimiter
+from scenarios import load_scenario
 
 
 PDFTOTEXT = shutil.which("pdftotext")
@@ -34,6 +43,7 @@ class ReportApiTests(unittest.TestCase):
     client = TestClient(app)
 
     def setUp(self) -> None:
+        isolate_rate_limits(self)
         self.vulnerable_scenario = {
             "id": "report-vulnerable",
             "name": "Report vulnerable infrastructure",
@@ -250,6 +260,194 @@ class ReportApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.content.startswith(b"%PDF"))
         self.assertGreater(len(response.content), 1000)
+
+
+class ReportAdmissionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.requests = 0
+        for target, name, value in (
+            (app.state, "rate_limiter", RateLimiter(clock=lambda: 0)),
+            (app.state, "trust_client_address", True),
+            (main, "pdf_guard", threading.Lock()),
+        ):
+            replacement = patch.object(target, name, value)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+
+    async def request(self):
+        self.requests += 1
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+            "method": "POST", "scheme": "http", "path": "/api/report",
+            "raw_path": b"/api/report", "query_string": b"", "root_path": "",
+            "headers": [(b"content-type", b"application/json")],
+            "client": (f"192.0.2.{self.requests}", 12345), "server": ("testserver", 80),
+        }
+        body = json.dumps(load_scenario("secure").model_dump()).encode()
+        messages = []
+        async def receive():
+            return {"type": "http.request", "body": body}
+        async def send(message):
+            messages.append(message)
+        await app(scope, receive, send)
+        return messages
+
+    def assert_busy(self, messages) -> None:
+        self.assertEqual(messages[0]["status"], 503)
+        self.assertEqual(dict(messages[0]["headers"])[b"retry-after"], b"30")
+        self.assertEqual(json.loads(messages[1]["body"]), {
+            "detail": "A security report is already being generated. Please retry later."
+        })
+
+    async def exercise_active_report(self, cancel: bool) -> None:
+        loop = asyncio.get_running_loop()
+        entered, finished = asyncio.Event(), asyncio.Event()
+        release = threading.Event()
+        original = main.generate_security_report
+        active = 0
+        maximum = 0
+        calls = 0
+        def generate(*args):
+            nonlocal active, maximum, calls
+            active += 1
+            maximum = max(maximum, active)
+            calls += 1
+            first = calls == 1
+            try:
+                if first:
+                    loop.call_soon_threadsafe(entered.set)
+                    if not release.wait(timeout=5):
+                        raise RuntimeError("Test release timeout")
+                return original(*args)
+            finally:
+                active -= 1
+        # Signal after the synchronous endpoint's finally has released its guard.
+        original_close = main.ReportReservation.close
+        def close(reservation, expected):
+            original_close(reservation, expected)
+            if expected == "running":
+                loop.call_soon_threadsafe(finished.set)
+        with patch("main.generate_security_report", side_effect=generate), patch.object(
+            main.ReportReservation, "close", close
+        ):
+            first_task = asyncio.create_task(self.request())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                if cancel:
+                    first_task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await first_task
+                self.assertTrue(main.pdf_guard.locked())
+                second = await asyncio.wait_for(self.request(), timeout=5)
+                self.assert_busy(second)
+                self.assertEqual(calls, 1)
+                self.assertEqual(active, 1)
+            finally:
+                release.set()
+                await asyncio.wait_for(finished.wait(), timeout=5)
+                if not first_task.cancelled():
+                    first = await asyncio.wait_for(first_task, timeout=5)
+                    self.assertEqual(first[0]["status"], 200)
+            later = await self.request()
+            self.assertEqual(later[0]["status"], 200)
+            self.assertTrue(later[1]["body"].startswith(b"%PDF"))
+            self.assertEqual(maximum, 1)
+            self.assertFalse(main.pdf_guard.locked())
+
+    async def test_busy_report_rejects_immediately_and_success_releases(self):
+        await self.exercise_active_report(cancel=False)
+
+    async def test_cancellation_during_rendering_keeps_guard_until_worker_finishes(self):
+        await self.exercise_active_report(cancel=True)
+
+    async def test_analysis_and_render_failures_release_guard(self):
+        for function in ("build_remediation_result", "generate_security_report"):
+            with self.subTest(function=function):
+                with patch("main." + function, side_effect=RuntimeError("generation failed")):
+                    with self.assertRaisesRegex(RuntimeError, "generation failed"):
+                        await self.request()
+                self.assertFalse(main.pdf_guard.locked())
+                later = await self.request()
+                self.assertEqual(later[0]["status"], 200)
+                self.assertTrue(later[1]["body"].startswith(b"%PDF"))
+
+    async def test_cancel_before_start_blocks_delayed_worker_and_stale_cleanup(self):
+        scheduled = asyncio.Event()
+        never = asyncio.Event()
+        captured = {}
+        original_dispatch = fastapi.routing.run_in_threadpool
+        async def pause_dispatch(func, *args, **kwargs):
+            if kwargs.get("function") is main.create_security_report:
+                captured.update(kwargs["arguments"])
+                scheduled.set()
+                await never.wait()
+            return await original_dispatch(func, *args, **kwargs)
+        with patch("fastapi.routing.run_in_threadpool", side_effect=pause_dispatch):
+            task = asyncio.create_task(self.request())
+            try:
+                await asyncio.wait_for(scheduled.wait(), timeout=5)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+        stale = captured["reservation"]
+        self.assertEqual(stale.state, "closed")
+        self.assertFalse(main.pdf_guard.locked())
+
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = threading.Event()
+        original_analysis = main.build_remediation_result
+        def analysis(scenario):
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(timeout=5):
+                raise RuntimeError("Test release timeout")
+            return original_analysis(scenario)
+        with patch("main.build_remediation_result", side_effect=analysis) as analyze:
+            newer = asyncio.create_task(self.request())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                for _ in range(2):
+                    stale.close("pending")
+                    stale.close("running")
+                self.assertTrue(main.pdf_guard.locked())
+                with self.assertRaises(main.HTTPException):
+                    await asyncio.to_thread(main.create_security_report, **captured)
+                self.assertEqual(analyze.call_count, 1)
+                self.assert_busy(await self.request())
+            finally:
+                release.set()
+                result = await asyncio.wait_for(newer, timeout=5)
+            self.assertEqual(result[0]["status"], 200)
+            self.assertFalse(main.pdf_guard.locked())
+
+    async def test_worker_start_and_dependency_cleanup_race_safely(self):
+        original_dispatch = fastapi.routing.run_in_threadpool
+        async def race_dispatch(func, *args, **kwargs):
+            if kwargs.get("function") is not main.create_security_report:
+                return await original_dispatch(func, *args, **kwargs)
+            arguments = kwargs["arguments"]
+            reservation = arguments["reservation"]
+            def race():
+                barrier = threading.Barrier(2)
+                def start():
+                    barrier.wait(timeout=5)
+                    return main.create_security_report(**arguments)
+                def cleanup():
+                    barrier.wait(timeout=5)
+                    reservation.close("pending")
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    worker = pool.submit(start)
+                    cleaner = pool.submit(cleanup)
+                    cleaner.result(timeout=5)
+                    return worker.result(timeout=5)
+            return await asyncio.to_thread(race)
+        with patch("fastapi.routing.run_in_threadpool", side_effect=race_dispatch):
+            for _ in range(10):
+                result = await self.request()
+                self.assertIn(result[0]["status"], (200, 503))
+                self.assertFalse(main.pdf_guard.locked())
+        self.assertEqual((await self.request())[0]["status"], 200)
 
 
 if __name__ == "__main__":

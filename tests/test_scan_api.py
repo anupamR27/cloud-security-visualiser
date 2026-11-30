@@ -1,6 +1,8 @@
 import json
 import unittest
 
+from rate_limit_test_support import isolate_rate_limits
+
 from fastapi.testclient import TestClient
 
 from attack_paths import find_sensitive_attack_path
@@ -10,6 +12,9 @@ from scenarios import load_scenario
 
 
 class ScanApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        isolate_rate_limits(self)
+
     client = TestClient(app)
 
     def test_scenario_graph_returns_nodes_and_edges(self) -> None:

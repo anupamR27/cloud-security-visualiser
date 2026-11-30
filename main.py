@@ -1,5 +1,8 @@
+from collections.abc import AsyncIterator
+from threading import Lock
+
 import networkx as nx
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -7,6 +10,7 @@ from attack_paths import find_sensitive_attack_path
 from graph_builder import build_graph
 from models import Finding, ScanRequest, Scenario
 from pdf_report import generate_security_report
+from rate_limiting import RateLimiter, RateLimitMiddleware
 from remediation import remediate_scenario
 from risk_explanations import explain_residual_risks
 from scenarios import load_scenario
@@ -76,7 +80,48 @@ class RequestSizeLimitMiddleware:
 
 
 app = FastAPI()
+app.state.rate_limiter = RateLimiter()
+# Safe default behind an unverified proxy. Enable only for a verified peer source.
+app.state.trust_client_address = False
 app.add_middleware(RequestSizeLimitMiddleware)
+app.add_middleware(RateLimitMiddleware)
+
+
+pdf_guard = Lock()
+
+
+class ReportReservation:
+    def __init__(self, guard) -> None:
+        self.guard = guard
+        self.lock = Lock()
+        self.state = "pending"
+
+    def start(self) -> bool:
+        with self.lock:
+            if self.state != "pending":
+                return False
+            self.state = "running"
+            return True
+
+    def close(self, expected_state: str) -> None:
+        with self.lock:
+            if self.state == expected_state:
+                self.state = "closed"
+                self.guard.release()
+
+
+async def admit_pdf() -> AsyncIterator[ReportReservation]:
+    if not pdf_guard.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503,
+            detail="A security report is already being generated. Please retry later.",
+            headers={"Retry-After": "30"},
+        )
+    reservation = ReportReservation(pdf_guard)
+    try:
+        yield reservation
+    finally:
+        reservation.close("pending")
 
 
 def serialize_graph(
@@ -246,15 +291,26 @@ def build_remediation_result(scenario: Scenario) -> dict[str, object]:
 
 
 @app.post("/api/report")
-def create_security_report(scenario: Scenario) -> Response:
-    remediation_result = build_remediation_result(scenario)
-    report = generate_security_report(scenario, remediation_result)
-    return Response(
-        content=report,
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": (
-                'attachment; filename="cloud-security-assessment.pdf"'
-            )
-        },
-    )
+def create_security_report(
+    scenario: Scenario, reservation: ReportReservation = Depends(admit_pdf)
+) -> Response:
+    if not reservation.start():
+        raise HTTPException(
+            status_code=503,
+            detail="A security report is already being generated. Please retry later.",
+            headers={"Retry-After": "30"},
+        )
+    try:
+        remediation_result = build_remediation_result(scenario)
+        report = generate_security_report(scenario, remediation_result)
+        return Response(
+            content=report,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": (
+                    'attachment; filename="cloud-security-assessment.pdf"'
+                )
+            },
+        )
+    finally:
+        reservation.close("running")

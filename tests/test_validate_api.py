@@ -2,6 +2,8 @@ import copy
 import json
 import unittest
 
+from rate_limit_test_support import isolate_rate_limits
+
 from fastapi.testclient import TestClient
 
 from main import app
@@ -12,6 +14,7 @@ class ValidateApiTests(unittest.TestCase):
     client = TestClient(app)
 
     def setUp(self) -> None:
+        isolate_rate_limits(self)
         self.scenario = {
             "id": "custom",
             "name": "Custom infrastructure",

@@ -1,6 +1,8 @@
 import asyncio
 import json
 import unittest
+
+from rate_limit_test_support import isolate_rate_limits
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -11,6 +13,9 @@ from scenarios import load_scenario
 
 
 class RequestSizeLimitTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        isolate_rate_limits(self)
+
     async def invoke(self, application, messages, headers=(), path="/", method="POST"):
         scope = {
             "type": "http",
@@ -277,6 +282,9 @@ class RequestSizeLimitTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RequestSizeLimitApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        isolate_rate_limits(self)
+
     client = TestClient(app)
 
     def test_normal_valid_json_remains_functional(self):
