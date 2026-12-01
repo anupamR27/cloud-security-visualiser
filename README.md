@@ -127,8 +127,11 @@ and a separate **30-request rolling-minute aggregate cap for unknown clients**.
 Unknown clients share the endpoint allowances as well. Only `GET /api/health` is
 exempt from rate accounting; its request body still passes the 512 KiB check.
 Other paths use the global fallback. Endpoint buckets also cover other HTTP
-methods and trailing-slash variants. CORS preflight accounting must be reviewed
-in Phase 4; no preflight exemption or CORS configuration is introduced here.
+methods and trailing-slash variants. All recognized CORS preflights count toward
+the service and applicable unknown-client caps, but do not consume endpoint
+quotas or report spacing. This applies even when CORS rejects the preflight.
+OPTIONS without both Origin and Access-Control-Request-Method retains ordinary
+endpoint accounting. Preflights never acquire the PDF guard or execute endpoints.
 
 The limiter checks service-wide capacity first, then the unknown aggregate gate
 when applicable, then the endpoint gate. Passing a gate consumes its allowance,
@@ -140,8 +143,8 @@ Rate rejection returns HTTP **429**, JSON
 `{"detail":"Too many requests. Please retry later."}`, and an integer
 `Retry-After` in seconds, rounded up from the blocking gate's next eligible time.
 It runs before body collection: an already rate-limited oversized request gets
-429; otherwise the existing size middleware returns 413. The frontend currently
-shows a generic error rather than interpreting `Retry-After`.
+429; otherwise the existing size middleware returns 413. The frontend displays
+validated Retry-After delays as advisory information without automatic retries.
 
 Only one report-generation pipeline (including remediation and verification)
 can run per process. Competing requests receive HTTP **503**, `Retry-After: 30`,
@@ -200,6 +203,76 @@ npm --prefix frontend run dev
 
 Open `http://localhost:5173`. Vite proxies `/api` requests to FastAPI at `http://127.0.0.1:8000`.
 
+### Frontend/backend API boundary
+
+For normal local development, leave `VITE_API_BASE_URL` unset. The existing Vite
+proxy handles relative `/api` requests; browser CORS permission is unnecessary.
+
+Production builds **require `VITE_API_BASE_URL`**, set to the approved Render
+HTTPS origin before building. Use only an origin: no `/api`, other paths,
+credentials, query, or fragment. Trailing root slashes are normalized. Missing
+or unsafe production configuration fails the build. The shared request helper
+also validates the configuration before sending requests and uses
+`credentials: "omit"`. Vite embeds this public value at build time; changing it
+requires rebuilding. Never put secrets in `VITE_*` variables.
+
+On the backend, set `CORS_ALLOWED_ORIGINS` to a comma-separated list containing
+the exact approved Vercel origin and any explicitly approved preview origins.
+Origins must use HTTPS and have no paths (including a trailing slash), credentials,
+queries, fragments, or wildcards. Invalid configuration stops application startup.
+Hostnames are normalized to lowercase and default HTTPS port 443 is omitted;
+other ports must match exactly. Missing or empty configuration allows no
+cross-origin browser access. There are no automatic localhost or preview defaults.
+No actual deployment addresses are supplied here, and no `.env` files are needed.
+
+CORS permits GET and POST, Content-Type plus Starlette's standard safelisted
+headers, and no credentials. Only Retry-After is explicitly exposed; the frontend
+already reads the safelisted Content-Type and chooses its own PDF filename.
+Preflight permissions may be cached for 600 seconds, subject to browser behavior.
+CORS is a browser access policy, not authentication or a defense against direct
+API requests. Client-IP trust remains independent of Origin headers.
+
+For ordinary requests, the order is CORS response handling, rate limiting, the
+existing 524,288-byte body limit, then FastAPI validation and endpoint execution.
+The CORS adapter prepares Starlette's preflight response, but applies rate and
+body checks exactly once before returning it. Rejection precedence is 429, then
+413, then Starlette's prepared 200/400 response. Approved origins receive CORS
+headers on actual 413, 422, 429, and 503 responses. Unapproved origins receive
+no Access-Control-Allow-Origin permission. Preflights have the same streamed
+body limit, including missing or inaccurate Content-Length headers.
+
+The frontend shows curated errors for oversized/invalid input, rate limits,
+temporary unavailability, server failures, and unexpected response formats.
+Validation messages show at most five issues of at most 300 characters each,
+without displaying echoed input objects or raw provider responses. Retry-After
+accepts safe non-negative integer seconds or valid HTTP-date values. The delay
+is advisory, not a guarantee that capacity will be available.
+
+Requests have a 90-second deadline covering both fetching and reading the body.
+Pending messages explain possible startup delay. Retry loading retries a failed
+bundled graph request; other actions use their existing buttons (or choosing the
+upload again). There are zero automatic retries, keep-alive pings, or polling loops.
+Changing input cancels stale browser requests. Cancelling or timing out does not
+prove backend computation stopped; the cancellation-safe PDF guard remains held
+until an active worker finishes.
+
+The browser rejects selected JSON files larger than 524,288 bytes before reading
+or parsing them. Files exactly at the boundary proceed to parsing and validation.
+This is a usability check: file bytes and serialized HTTP request bytes may differ,
+and heavily formatted files may need compacting. Backend size and model validation
+remain authoritative.
+
+A custom workflow uses four POSTs (validate, scan, remediate, report), with up to
+four initial preflights when calling across origins. Verification within remediation
+does not make another HTTP request. Animation and proposed-JSON downloads are local.
+Unknown clients still share allowances; multiple users may reach shared caps.
+
+Rejected preflights can appear as network failures to browser JavaScript.
+Provider-generated responses and unexpected outer 500 responses may lack CORS
+headers; outer exception handling remains Phase 5 work. A network failure is not
+proof of a cold start. Actual Render/Vercel HTTPS communication and Render client-IP
+trust remain unverified until authorized deployment (client-IP verification: Phase 9).
+
 ### 5. Run checks
 
 Backend unit tests:
@@ -209,16 +282,54 @@ cd /path/to/Cloud_Security
 .venv/bin/python -B -m unittest discover -s tests -v
 ```
 
-Frontend type-check and production build:
+Frontend type-check and production build (non-live test origin for build
+verification only; do not use this artifact to send application data):
 
 ```bash
 cd /path/to/Cloud_Security
 source "$NVM_DIR/nvm.sh"
 nvm use
-npm --prefix frontend run build
+VITE_API_BASE_URL=https://backend.example.test npm --prefix frontend run build
 ```
 
 The build script includes `tsc --noEmit` before Vite; it does not run lint checks.
+For a usable production artifact, replace the test origin with the approved
+backend origin. A build with the variable unset, an HTTP URL, or an `/api` suffix
+must fail. The build itself does not contact the configured origin.
+
+Focused CORS and middleware checks:
+
+```bash
+.venv/bin/python -B -m unittest discover -s tests -p 'test_cors_api.py' -v
+```
+
+For real-browser CORS verification without weakening HTTPS configuration, stop
+the ordinary local backend and run this test-only, loopback-bound harness:
+
+```bash
+.venv/bin/python -B - <<'PY'
+import sys
+import uvicorn
+sys.path.insert(0, "tests")
+from test_cors_api import cors_test_application
+with cors_test_application(["http://127.0.0.1:5173"]) as application:
+    uvicorn.run(application, host="127.0.0.1", port=8000, workers=1, proxy_headers=False)
+PY
+```
+
+Run Vite normally without VITE_API_BASE_URL. From the browser console at
+`http://127.0.0.1:5173`, a direct fetch to `http://127.0.0.1:8000/api/health`
+with `credentials: "omit"` must be readable. Repeat from `http://localhost:5173`:
+the different origin must be denied. This test-only allowlist is injected by the
+test fixture, never accepted by the production environment parser.
+
+Also check direct cross-origin POST responses for 413/422/429/503 and readable
+Retry-After, then exercise the UI through its normal proxy: both bundled graphs,
+custom upload, scan and animation, remediation/verification, JSON/PDF downloads,
+duplicate clicks, cancellation, timeout, retry, and safe non-JSON error messages.
+Use only local fixtures and local servers. Curl and automated ASGI checks alone
+do not verify browser CORS enforcement. Browser checks and production deployment
+checks must be reported separately from backend tests and build results.
 
 ## Custom JSON format
 

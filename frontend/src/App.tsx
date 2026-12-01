@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import GraphCanvas, { type GraphData, type ScanEvent } from './GraphCanvas'
+import { ApiError, apiErrorMessage, BACKEND_WAIT_MESSAGE, requestApi } from './api'
 
 type Scenario = 'secure' | 'vulnerable' | 'custom'
 type ScanStatus = 'idle' | 'loading' | 'scanning' | 'completed' | 'error'
@@ -135,35 +136,6 @@ function getResourceName(graph: GraphData | null, resourceId: string): string {
   return graph?.nodes.find((node) => node.id === resourceId)?.name ?? resourceId
 }
 
-function describeValidationError(responseBody: unknown): string {
-  if (
-    !responseBody ||
-    typeof responseBody !== 'object' ||
-    !('detail' in responseBody) ||
-    !Array.isArray(responseBody.detail)
-  ) {
-    return 'The infrastructure configuration is invalid.'
-  }
-
-  const messages = responseBody.detail.flatMap((issue) => {
-    if (!issue || typeof issue !== 'object' || !('msg' in issue)) {
-      return []
-    }
-
-    const message = String(issue.msg)
-    const location =
-      'loc' in issue && Array.isArray(issue.loc)
-        ? issue.loc.filter((part: unknown) => part !== 'body').join('.')
-        : ''
-
-    return [location ? `${location}: ${message}` : message]
-  })
-
-  return messages.length > 0
-    ? `Invalid infrastructure configuration: ${messages.join(' ')}`
-    : 'The infrastructure configuration is invalid.'
-}
-
 function formatIdentifier(value: string): string {
   return value.replaceAll('_', ' ')
 }
@@ -200,6 +172,8 @@ function App() {
   const [selectedScenario, setSelectedScenario] = useState<Scenario>('secure')
   const [graph, setGraph] = useState<GraphData | null>(null)
   const [graphError, setGraphError] = useState('')
+  const [isGraphPending, setIsGraphPending] = useState(false)
+  const [graphRetry, setGraphRetry] = useState(0)
   const [uploadedFilename, setUploadedFilename] = useState('')
   const [customScenario, setCustomScenario] = useState<CustomScenario | null>(
     null,
@@ -247,18 +221,14 @@ function App() {
     const controller = new AbortController()
     const requestVersion = graphRequestVersionRef.current
     graphControllerRef.current = controller
+    setIsGraphPending(true)
+    setGraphError('')
 
     async function loadGraph() {
       try {
-        const response = await fetch(`/api/scenarios/${selectedScenario}`, {
+        const graphData = await requestApi<GraphData>(`/api/scenarios/${selectedScenario}`, {
           signal: controller.signal,
         })
-
-        if (!response.ok) {
-          throw new Error('The infrastructure graph could not be loaded.')
-        }
-
-        const graphData: GraphData = await response.json()
         if (
           !controller.signal.aborted &&
           graphRequestVersionRef.current === requestVersion
@@ -270,11 +240,12 @@ function App() {
           !controller.signal.aborted &&
           graphRequestVersionRef.current === requestVersion
         ) {
-          setGraphError(
-            error instanceof Error
-              ? error.message
-              : 'The infrastructure graph could not be loaded.',
-          )
+          setGraphError(apiErrorMessage(error))
+        }
+      } finally {
+        if (graphControllerRef.current === controller) {
+          graphControllerRef.current = null
+          setIsGraphPending(false)
         }
       }
     }
@@ -287,7 +258,7 @@ function App() {
         graphControllerRef.current = null
       }
     }
-  }, [selectedScenario])
+  }, [selectedScenario, graphRetry])
 
   useEffect(() => {
     if (
@@ -367,6 +338,7 @@ function App() {
     graphRequestVersionRef.current += 1
     graphControllerRef.current?.abort()
     graphControllerRef.current = null
+    setIsGraphPending(false)
     setGraph(null)
     setGraphError('')
     setUploadedFilename('')
@@ -382,7 +354,7 @@ function App() {
   async function handleFileUpload(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
-    if (!file) {
+    if (!file || graphControllerRef.current) {
       return
     }
 
@@ -394,48 +366,36 @@ function App() {
       setGraphError('Choose a file with a .json extension.')
       return
     }
-
-    let parsedScenario: unknown
-    try {
-      parsedScenario = JSON.parse(await file.text())
-    } catch (error) {
-      if (graphRequestVersionRef.current !== requestVersion) {
-        return
-      }
-
-      setGraphError(
-        error instanceof SyntaxError
-          ? `${file.name} contains malformed JSON. Check its syntax and try again.`
-          : `${file.name} could not be read. Choose the file again.`,
-      )
-      return
-    }
-
-    if (graphRequestVersionRef.current !== requestVersion) {
+    if (file.size > 524_288) {
+      setGraphError('This file exceeds the browser’s 512 KiB upload limit. Choose a smaller JSON file. The backend checks the submitted request size separately.')
       return
     }
 
     const controller = new AbortController()
     graphControllerRef.current = controller
+    setIsGraphPending(true)
 
     try {
-      const response = await fetch('/api/validate', {
+      let parsedScenario: unknown
+      try {
+        parsedScenario = JSON.parse(await file.text())
+      } catch (error) {
+        if (!controller.signal.aborted && graphRequestVersionRef.current === requestVersion) {
+          setGraphError(error instanceof SyntaxError
+            ? `${file.name} contains malformed JSON. Check its syntax and try again.`
+            : `${file.name} could not be read. Choose the file again.`)
+        }
+        return
+      }
+      if (controller.signal.aborted || graphRequestVersionRef.current !== requestVersion) return
+
+      const validatedGraph = await requestApi<GraphData>('/api/validate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(parsedScenario),
         signal: controller.signal,
       })
 
-      if (!response.ok) {
-        if (response.status === 422) {
-          throw new Error(describeValidationError(await response.json()))
-        }
-        throw new Error(
-          'The infrastructure configuration could not be validated. Check that the FastAPI server is running.',
-        )
-      }
-
-      const validatedGraph: GraphData = await response.json()
       if (
         controller.signal.aborted ||
         graphRequestVersionRef.current !== requestVersion
@@ -454,22 +414,12 @@ function App() {
         !controller.signal.aborted &&
         graphRequestVersionRef.current === requestVersion
       ) {
-        const isValidationMessage =
-          error instanceof Error &&
-          (error.message.startsWith('Invalid infrastructure configuration:') ||
-            error.message === 'The infrastructure configuration is invalid.' ||
-            error.message.startsWith(
-              'The infrastructure configuration could not be validated.',
-            ))
-        setGraphError(
-          isValidationMessage && error instanceof Error
-            ? error.message
-            : 'The validation service could not be reached. Check that the FastAPI server is running.',
-        )
+        setGraphError(`${apiErrorMessage(error)} Choose the file again to retry validation.`)
       }
     } finally {
       if (graphControllerRef.current === controller) {
         graphControllerRef.current = null
+        setIsGraphPending(false)
       }
     }
   }
@@ -492,6 +442,7 @@ function App() {
       (selectedScenario === 'custom' && !customScenario) ||
       scanStatus === 'loading' ||
       scanStatus === 'scanning' ||
+      scanControllerRef.current ||
       remediationStatus === 'loading' ||
       remediationControllerRef.current
     ) {
@@ -499,7 +450,6 @@ function App() {
     }
 
     const controller = new AbortController()
-    scanControllerRef.current?.abort()
     scanControllerRef.current = controller
     setScanStatus('loading')
     setScanResponse(null)
@@ -511,7 +461,7 @@ function App() {
 
     try {
       const isCustomScenario = selectedScenario === 'custom'
-      const response = await fetch(
+      const result = await requestApi<ScanResponse>(
         isCustomScenario ? '/api/scan-custom' : '/api/scan',
         {
           method: 'POST',
@@ -525,14 +475,6 @@ function App() {
         },
       )
 
-      if (!response.ok) {
-        if (response.status === 422) {
-          throw new Error(describeValidationError(await response.json()))
-        }
-        throw new Error('The security scan could not be started.')
-      }
-
-      const result: ScanResponse = await response.json()
       if (controller.signal.aborted) {
         return
       }
@@ -547,11 +489,7 @@ function App() {
     } catch (error) {
       if (!controller.signal.aborted) {
         setScanStatus('error')
-        setScanError(
-          error instanceof Error
-            ? error.message
-            : 'The security scan could not be started.',
-        )
+        setScanError(apiErrorMessage(error))
       }
     } finally {
       if (scanControllerRef.current === controller) {
@@ -580,21 +518,13 @@ function App() {
     setRemediationError('')
 
     try {
-      const response = await fetch('/api/remediate', {
+      const result = await requestApi<RemediationResponse>('/api/remediate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(customScenario),
         signal: controller.signal,
       })
 
-      if (!response.ok) {
-        if (response.status === 422) {
-          throw new Error(describeValidationError(await response.json()))
-        }
-        throw new Error('The remediation proposal could not be generated.')
-      }
-
-      const result: RemediationResponse = await response.json()
       if (
         controller.signal.aborted ||
         graphRequestVersionRef.current !== requestVersion
@@ -610,13 +540,7 @@ function App() {
         graphRequestVersionRef.current === requestVersion
       ) {
         setRemediationStatus('error')
-        setRemediationError(
-          error instanceof TypeError
-            ? 'The remediation service could not be reached. Check that the FastAPI server is running.'
-            : error instanceof Error
-            ? error.message
-            : 'The remediation proposal could not be generated.',
-        )
+        setRemediationError(apiErrorMessage(error))
       }
     } finally {
       if (remediationControllerRef.current === controller) {
@@ -666,31 +590,18 @@ function App() {
     setReportError('')
 
     try {
-      const response = await fetch('/api/report', {
+      const reportBlob = await requestApi<Blob>('/api/report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(customScenario),
         signal: controller.signal,
-      })
-
-      if (!response.ok) {
-        if (response.status === 422) {
-          throw new Error(describeValidationError(await response.json()))
+      }, async (response) => {
+        const contentType = response.headers.get('content-type')?.toLowerCase()
+        if (!contentType?.includes('application/pdf')) {
+          throw new ApiError('The report service returned an unexpected file type.')
         }
-        throw new Error('The security report could not be generated.')
-      }
-
-      const contentType = response.headers.get('content-type')?.toLowerCase()
-      if (!contentType?.includes('application/pdf')) {
-        throw new Error('The report service returned an unexpected file type.')
-      }
-
-      let reportBlob: Blob
-      try {
-        reportBlob = await response.blob()
-      } catch {
-        throw new Error('The security report response could not be read.')
-      }
+        return response.blob()
+      })
 
       if (
         controller.signal.aborted ||
@@ -715,13 +626,7 @@ function App() {
         !controller.signal.aborted &&
         graphRequestVersionRef.current === requestVersion
       ) {
-        setReportError(
-          error instanceof TypeError
-            ? 'The report service could not be reached. Check that the FastAPI server is running.'
-            : error instanceof Error
-              ? error.message
-              : 'The security report could not be downloaded.',
-        )
+        setReportError(apiErrorMessage(error))
       }
     } finally {
       if (reportControllerRef.current === controller) {
@@ -751,7 +656,7 @@ function App() {
     scanButtonLabel = 'Preparing scan...'
     resultsStatusLabel = 'Scan running'
     resultsPlaceholderTitle = 'Preparing scan'
-    resultsPlaceholderMessage = 'Waiting for the backend analysis to complete.'
+    resultsPlaceholderMessage = BACKEND_WAIT_MESSAGE
   } else if (scanStatus === 'scanning') {
     scanMessage = describeScanEvent(currentScanEvent)
     scanButtonLabel = 'Scanning...'
@@ -788,6 +693,8 @@ function App() {
       'Proposal generated. The original graph and configuration remain unchanged.'
   } else if (remediationStatus === 'error') {
     remediationMessage = remediationError
+  } else if (remediationStatus === 'loading') {
+    remediationMessage = BACKEND_WAIT_MESSAGE
   }
 
   let remediationStatusLabel = 'Awaiting proposal'
@@ -845,6 +752,7 @@ function App() {
                   id="scenario-file"
                   type="file"
                   accept=".json,application/json"
+                  disabled={isGraphPending}
                   onChange={handleFileUpload}
                 />
                 <details className="upload-guidance">
@@ -954,12 +862,15 @@ function App() {
                   ? 'Unable to preview uploaded infrastructure'
                   : 'Unable to load infrastructure'}
               </h3>
-              <p>
-                {graphError}
-                {selectedScenario === 'custom'
-                  ? ''
-                  : ' Check that the FastAPI server is running.'}
-              </p>
+              <p>{graphError}</p>
+              {selectedScenario !== 'custom' ? (
+                <button type="button" className="secondary-button" disabled={isGraphPending}
+                  onClick={() => {
+                    if (!graphControllerRef.current) setGraphRetry((value) => value + 1)
+                  }}>
+                  Retry loading
+                </button>
+              ) : null}
             </div>
           ) : graph ? (
             <GraphCanvas
@@ -978,6 +889,7 @@ function App() {
                     ? 'Validating infrastructure…'
                     : 'Loading infrastructure…'}
               </h3>
+              {isGraphPending ? <p>{BACKEND_WAIT_MESSAGE}</p> : null}
               <p>
                 {selectedScenario === 'custom' && !uploadedFilename
                   ? 'Choose a local .json file to validate and preview.'
@@ -1174,6 +1086,7 @@ function App() {
                         {reportError}
                       </p>
                     ) : null}
+                    {isReportPending ? <p aria-live="polite">{BACKEND_WAIT_MESSAGE}</p> : null}
                   </div>
                 </div>
 

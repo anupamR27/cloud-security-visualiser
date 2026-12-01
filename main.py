@@ -1,8 +1,14 @@
 from collections.abc import AsyncIterator
+from ipaddress import IPv4Address, IPv6Address
+import os
+import re
 from threading import Lock
+from urllib.parse import urlsplit
 
 import networkx as nx
 from fastapi import Depends, FastAPI, HTTPException, Response
+from starlette.datastructures import Headers
+from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -79,12 +85,88 @@ class RequestSizeLimitMiddleware:
         await self.app(scope, replay_receive, send)
 
 
+def parse_cors_origins(raw: str) -> list[str]:
+    if not raw.strip(" "):
+        return []
+    origins = []
+    for entry in raw.split(","):
+        value = entry.strip(" ")
+        try:
+            if not value.isascii() or re.search(r"[\x00-\x20\x7f\\%*?#]", value):
+                raise ValueError
+            parsed = urlsplit(value)
+            host = parsed.hostname
+            port = parsed.port
+            if (
+                parsed.scheme != "https" or not host or parsed.path
+                or parsed.username is not None or parsed.password is not None
+                or parsed.netloc.endswith(":") or port == 0
+            ):
+                raise ValueError
+            if ":" in host:
+                host = f"[{IPv6Address(host).compressed}]"
+            elif host.split(".")[-1].isdigit():
+                host = str(IPv4Address(host))
+            elif len(host) > 253 or not all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in host.split(".")
+            ):
+                raise ValueError
+            origin = f"https://{host}" + (f":{port}" if port not in (None, 443) else "")
+        except ValueError as error:
+            raise ValueError(
+                "CORS_ALLOWED_ORIGINS must contain comma-separated HTTPS origins "
+                "without credentials, paths, queries, fragments, or wildcards."
+            ) from error
+        if origin not in origins:
+            origins.append(origin)
+    return origins
+
+
+class ProtectedCORSMiddleware(CORSMiddleware):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await super().__call__(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        if (
+            scope["method"] != "OPTIONS" or "origin" not in headers
+            or "access-control-request-method" not in headers
+        ):
+            await super().__call__(scope, receive, send)
+            return
+
+        response = self.preflight_response(request_headers=headers)
+
+        async def send_preflight(message: Message) -> None:
+            # Starlette already supplied CORS headers on its 200/400 response.
+            # Only early gate rejections need the normal CORS header handling.
+            if message["type"] == "http.response.start" and message["status"] in (413, 429):
+                await self.send(message, send=send, request_headers=headers)
+            else:
+                await send(message)
+
+        guarded_response = RateLimitMiddleware(
+            RequestSizeLimitMiddleware(response), count_endpoint=False
+        )
+        await guarded_response(scope, receive, send_preflight)
+
+
 app = FastAPI()
 app.state.rate_limiter = RateLimiter()
 # Safe default behind an unverified proxy. Enable only for a verified peer source.
 app.state.trust_client_address = False
 app.add_middleware(RequestSizeLimitMiddleware)
 app.add_middleware(RateLimitMiddleware)
+app.add_middleware(
+    ProtectedCORSMiddleware,
+    allow_origins=parse_cors_origins(os.getenv("CORS_ALLOWED_ORIGINS", "")),
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+    allow_credentials=False,
+    expose_headers=["Retry-After"],
+    max_age=600,
+)
 
 
 pdf_guard = Lock()

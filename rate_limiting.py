@@ -49,7 +49,9 @@ class RateLimiter:
         self.unknown_endpoints = {}
         self.clients = {}
 
-    def check(self, client: str | None, path: str) -> int | None:
+    def check(
+        self, client: str | None, path: str, *, count_endpoint: bool = True
+    ) -> int | None:
         """Record admission; return retry seconds when a gate rejects it."""
         path = path.rstrip("/")
         with self.lock:
@@ -81,7 +83,7 @@ class RateLimiter:
                     return max(1, ceil(self.unknown[0] + WINDOW_SECONDS - now))
                 self.unknown.append(now)
 
-            if path not in ENDPOINT_LIMITS:
+            if not count_endpoint or path not in ENDPOINT_LIMITS:
                 return None
             if client is None:
                 buckets = self.unknown_endpoints
@@ -109,8 +111,9 @@ class RateLimiter:
 
 
 class RateLimitMiddleware:
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, count_endpoint: bool = True) -> None:
         self.app = app
+        self.count_endpoint = count_endpoint
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and not (
@@ -118,7 +121,9 @@ class RateLimitMiddleware:
         ):
             state = scope["app"].state
             identity = client_identity(scope, state.trust_client_address)
-            retry = state.rate_limiter.check(identity, scope["path"])
+            retry = state.rate_limiter.check(
+                identity, scope["path"], count_endpoint=self.count_endpoint
+            )
             if retry is not None:
                 response = JSONResponse(
                     {"detail": "Too many requests. Please retry later."},
