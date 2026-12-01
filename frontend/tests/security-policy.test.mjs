@@ -1,0 +1,205 @@
+import { after, before, test, mock } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { IncomingMessage, Server, ServerResponse } from 'node:http'
+import { Duplex } from 'node:stream'
+import { once } from 'node:events'
+import { build, loadConfigFromFile, preview } from 'vite'
+import { CYTOSCAPE_STYLE, CYTOSCAPE_STYLE_HASH, cacheControl, securityHeaders } from '../security-policy.ts'
+import { parseApiBaseUrl } from '../src/api.ts'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const configFile = resolve(root, 'vite.config.ts')
+const originA = 'https://backend.example.test'
+const originB = 'https://second.example.test:8443'
+const originalEnv = process.env.VITE_API_BASE_URL
+let temp, directory, manifestA, manifestB, bundleA
+const hash = value => createHash('sha256').update(value).digest('hex')
+
+async function config(command = 'serve', isPreview = true) {
+  return (await loadConfigFromFile({ command, mode: 'production', isPreview }, configFile, root, 'silent')).config
+}
+async function readManifest() {
+  return JSON.parse(await readFile(resolve(directory, 'security-headers.json'), 'utf8'))
+}
+async function checkPreviewManifest() {
+  const loaded = await config()
+  const plugin = loaded.plugins.find(p => p.name === 'frontend-security-policy')
+  plugin.configurePreviewServer({ config: { root, build: { outDir: directory } }, middlewares: { use() {} } })
+}
+async function alteredManifest(change, callback) {
+  const current = await readFile(resolve(directory, 'security-headers.json'), 'utf8')
+  try {
+    await writeFile(resolve(directory, 'security-headers.json'), change(JSON.parse(current)))
+    await callback()
+  } finally {
+    await writeFile(resolve(directory, 'security-headers.json'), current)
+  }
+}
+
+before(async () => {
+  temp = await mkdtemp(resolve(tmpdir(), 'cloud-security-csp-'))
+  directory = resolve(temp, 'dist')
+  process.env.VITE_API_BASE_URL = 'https://BACKEND.example.test:443///'
+  await build({ root, configFile, logLevel: 'silent', build: { outDir: directory, emptyOutDir: true } })
+  manifestA = await readManifest()
+  bundleA = await readFile(resolve(directory, Object.keys(manifestA.files).find(name => name.endsWith('.js'))), 'utf8')
+})
+after(async () => {
+  if (originalEnv === undefined) delete process.env.VITE_API_BASE_URL
+  else process.env.VITE_API_BASE_URL = originalEnv
+  if (temp) await rm(temp, { recursive: true, force: true })
+})
+
+test('exact complete CSP and five security headers', () => {
+  assert.deepEqual(securityHeaders(originA), {
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'sha256-pgvDUBa4IjFA2yuSJ2cqcyxmNYJMborsd0ORcRv9vw8='; style-src-attr 'none'; connect-src https://backend.example.test; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'",
+    'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  })
+})
+test('no permissive sources or unapproved policies', () => {
+  const headers = securityHeaders(originA)
+  assert.doesNotMatch(headers['Content-Security-Policy'], /unsafe-inline|unsafe-eval|\*|blob:|data:|https:(?:\s|;)|wss?:/)
+  for (const key of ['Strict-Transport-Security', 'Cross-Origin-Opener-Policy', 'Cross-Origin-Embedder-Policy', 'Cross-Origin-Resource-Policy']) assert.equal(headers[key], undefined)
+})
+test('independent Cytoscape source extraction matches approved text including whitespace', async () => {
+  const source = await readFile(resolve(root, 'node_modules/cytoscape/src/extensions/renderer/base/index.mjs'), 'utf8')
+  const className = source.match(/var className\s*=\s*'([^']+)'/)[1]
+  const expression = source.match(/stylesheet\.textContent = '\.'\+className\+'([^']+)'/)[1]
+  const actual = '.' + className + expression
+  assert.equal(actual, CYTOSCAPE_STYLE)
+  assert.equal('sha256-' + createHash('sha256').update(actual).digest('base64'), CYTOSCAPE_STYLE_HASH)
+  assert.notEqual('sha256-' + createHash('sha256').update(actual + '\n').digest('base64'), CYTOSCAPE_STYLE_HASH)
+})
+test('production bundle retains fixed style injection without dynamic execution', () => {
+  assert.match(bundleA, /__________cytoscape_container/)
+  assert.match(bundleA, /\.textContent="\."\+[A-Za-z_$][\w$]*\+" \{ position: relative; \}"/)
+  assert.doesNotMatch(bundleA, /\beval\(|new Function\(|new Worker\(/)
+})
+test('production HTML has only external scripts and stylesheet', async () => {
+  const html = await readFile(resolve(directory, 'index.html'), 'utf8')
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)]
+  assert.ok(scripts.length > 0)
+  for (const [, attributes, body] of scripts) { assert.match(attributes, /src="\/assets\//); assert.equal(body.trim(), '') }
+  assert.doesNotMatch(html, /<style\b|\sstyle=|\son[a-z]+=/i)
+  assert.match(html, /rel="stylesheet"[^>]*href="\/assets\//)
+})
+test('build manifest uses the runtime normalized origin and verifies every asset', async () => {
+  assert.equal(manifestA.apiOrigin, parseApiBaseUrl('https://BACKEND.example.test:443///', true))
+  assert.deepEqual(manifestA.headers, securityHeaders(originA))
+  assert.ok(bundleA.includes(JSON.stringify(originA)))
+  assert.ok(!bundleA.includes('https://BACKEND.example.test:443///'))
+  for (const [name, digest] of Object.entries(manifestA.files)) assert.equal(hash(await readFile(resolve(directory, name))), digest)
+  assert.equal(manifestA.buildId, hash(JSON.stringify([originA, Object.entries(manifestA.files).sort()])))
+  await checkPreviewManifest()
+})
+test('preview ignores a changed or invalid current environment', async () => {
+  process.env.VITE_API_BASE_URL = 'http://invalid.example.test/api'
+  await checkPreviewManifest()
+  assert.equal((await readManifest()).apiOrigin, originA)
+})
+test('malformed and missing manifests fail clearly', async () => {
+  await alteredManifest(() => '{broken', () => assert.rejects(checkPreviewManifest, /Missing, invalid, or inconsistent/))
+  const current = await readFile(resolve(directory, 'security-headers.json'))
+  try {
+    await rm(resolve(directory, 'security-headers.json'))
+    await assert.rejects(checkPreviewManifest, /Missing, invalid, or inconsistent/)
+  } finally { await writeFile(resolve(directory, 'security-headers.json'), current) }
+})
+test('weakened or unexpected manifest policy values are rejected', async () => {
+  for (const alter of [
+    m => { m.headers['Content-Security-Policy'] += "; script-src * 'unsafe-inline'" },
+    m => { m.headers['X-Frame-Options'] = 'SAMEORIGIN' },
+    m => { delete m.headers['Permissions-Policy'] },
+    m => { m.headers['Cross-Origin-Embedder-Policy'] = 'require-corp' },
+    m => { m.extra = true }, m => { m.version = 2 },
+    m => { m.apiOrigin = 'https://backend.example.test/' },
+    m => { m.apiOrigin = originB; m.headers = securityHeaders(originB) },
+    m => { m.files['../outside.js'] = 'a'.repeat(64) },
+  ]) {
+    await alteredManifest(m => { alter(m); return JSON.stringify(m) }, () => assert.rejects(checkPreviewManifest, /Missing, invalid, or inconsistent/))
+  }
+})
+test('modified built assets cannot silently use an old manifest', async () => {
+  const path = resolve(directory, 'index.html'), original = await readFile(path)
+  try { await writeFile(path, 'changed'); await assert.rejects(checkPreviewManifest, /inconsistent/) }
+  finally { await writeFile(path, original) }
+})
+test('all previously invalid production base configurations remain rejected', async () => {
+  for (const value of [undefined, '', 'http://backend.example.test', 'https://user:password@backend.example.test', 'https://backend.example.test/api', 'https://backend.example.test/path', 'https://backend.example.test?x=1', 'https://backend.example.test#x', 'https://bad_.test']) {
+    if (value === undefined) delete process.env.VITE_API_BASE_URL
+    else process.env.VITE_API_BASE_URL = value
+    await assert.rejects(() => config('build', false), /VITE_API_BASE_URL/)
+  }
+})
+test('ordinary development has no CSP middleware or production define and retains API proxy', async () => {
+  delete process.env.VITE_API_BASE_URL
+  const loaded = await config('serve', false)
+  assert.equal(loaded.server.proxy['/api'], 'http://127.0.0.1:8000')
+  assert.equal(loaded.server.headers, undefined)
+  assert.equal(loaded.define, undefined)
+  assert.ok(loaded.plugins.flat().some(p => p?.name?.includes('react')))
+  assert.ok(!loaded.plugins.some(p => p.configureServer))
+})
+test('cache policies distinguish known hashed assets and unversioned/fallback paths', () => {
+  const file = Object.keys(manifestA.files).find(name => name.endsWith('.js'))
+  assert.equal(cacheControl(file, manifestA.files), 'public, max-age=31536000, immutable')
+  for (const path of ['index.html', '', 'nested/route', 'security-headers.json', 'assets/missing-12345678.js']) assert.equal(cacheControl(path, manifestA.files), 'no-cache')
+})
+
+async function requestInMemory(server, url) {
+  const chunks = []
+  const socket = new Duplex({ read() {}, write(chunk, encoding, done) { chunks.push(Buffer.from(chunk)); done() } })
+  const req = new IncomingMessage(socket)
+  Object.assign(req, { method: 'GET', url, headers: { host: 'localhost', accept: '*/*' }, httpVersion: '1.1', httpVersionMajor: 1, httpVersionMinor: 1 })
+  const res = new ServerResponse(req)
+  res.assignSocket(socket)
+  // Node's HTTP connection normally forwards socket drainage to its response.
+  socket.on('drain', () => res.emit('drain'))
+  const finished = once(res, 'finish')
+  req.push(null)
+  server.middlewares(req, res)
+  await finished
+  socket.destroy()
+  return { status: res.statusCode, headers: res.getHeaders(), raw: Buffer.concat(chunks).toString() }
+}
+
+test('actual Vite preview stack delivers headers on HTML, SPA fallback, assets and metadata', { timeout: 10000 }, async () => {
+  // Only the TCP listener is substituted; use real Vite middleware and HTTP response objects.
+  const listener = mock.method(Server.prototype, 'listen', function (...args) { queueMicrotask(args.at(-1)); return this })
+  const address = mock.method(Server.prototype, 'address', () => ({ address: '127.0.0.1', family: 'IPv4', port: 4173 }))
+  let server
+  try {
+    process.env.VITE_API_BASE_URL = originB
+    server = await preview({ root, configFile, logLevel: 'silent', build: { outDir: directory }, preview: { host: '127.0.0.1', open: false } })
+    const asset = Object.keys(manifestA.files).find(name => name.endsWith('.js'))
+    for (const path of ['/', '/index.html', '/nested/fallback', '/' + asset, '/security-headers.json']) {
+      const response = await requestInMemory(server, path)
+      assert.equal(response.status, 200, path)
+      for (const [name, value] of Object.entries(manifestA.headers)) {
+        assert.equal(response.headers[name.toLowerCase()], value, path)
+        assert.equal(response.raw.split('\r\n\r\n')[0].toLowerCase().split(name.toLowerCase() + ':').length - 1, 1)
+      }
+      assert.equal(response.headers['cache-control'], path === '/' + asset ? 'public, max-age=31536000, immutable' : 'no-cache', path)
+      if (path === '/nested/fallback') assert.match(response.raw, /<div id="root">/)
+    }
+  } finally { if (server) await server.close(); listener.mock.restore(); address.mock.restore() }
+})
+test('rebuilding with a second valid origin replaces policy and runtime together', async () => {
+  process.env.VITE_API_BASE_URL = originB + '/'
+  await build({ root, configFile, logLevel: 'silent', build: { outDir: directory, emptyOutDir: true } })
+  manifestB = await readManifest()
+  assert.equal(manifestB.apiOrigin, originB)
+  assert.deepEqual(manifestB.headers, securityHeaders(originB))
+  assert.notEqual(manifestB.buildId, manifestA.buildId)
+  const js = await readFile(resolve(directory, Object.keys(manifestB.files).find(name => name.endsWith('.js'))), 'utf8')
+  assert.ok(js.includes(JSON.stringify(originB)))
+  assert.ok(!js.includes(JSON.stringify(originA)))
+  await checkPreviewManifest()
+  await alteredManifest(() => JSON.stringify(manifestA), () => assert.rejects(checkPreviewManifest, /inconsistent/))
+})

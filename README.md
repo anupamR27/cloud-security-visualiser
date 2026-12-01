@@ -343,6 +343,109 @@ responses and X-Request-ID, PDF downloads, preflight caching, and the real log s
 manually. Provider-generated errors, HTTPS/HSTS ownership and Render client-IP trust
 remain production verification tasks (client-IP trust: Phase 9).
 
+### Frontend Content Security Policy (Phase 6)
+
+Production builds generate `frontend/dist/security-headers.json` using the same
+normalized `VITE_API_BASE_URL` compiled into the frontend. There is no wildcard,
+all-HTTPS, Render-subdomain, same-origin API fallback, or development allowance in
+production connect-src. Missing or invalid production API configuration still fails.
+
+The approved policy is below. `<VALIDATED_API_ORIGIN>` describes the build value;
+it is never emitted literally and is not a deployment hostname:
+
+```text
+default-src 'none'; script-src 'self'; script-src-attr 'none';
+style-src 'self' 'sha256-pgvDUBa4IjFA2yuSJ2cqcyxmNYJMborsd0ORcRv9vw8=';
+style-src-attr 'none'; connect-src <VALIDATED_API_ORIGIN>;
+img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none';
+frame-ancestors 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'
+```
+
+Same-origin bundled modules and CSS are allowed. Cytoscape 3.34.4 injects exactly
+`.__________cytoscape_container { position: relative; }`; only that stylesheet's
+approved SHA-256 hash is allowed. Tests independently extract its exact text from
+the installed dependency and inspect the production bundle. A changed dependency
+stylesheet requires review, not automatic authorization of a new hash. Canvas size
+and position changes use direct style properties; no unsafe-inline exception is
+added. There are no required downloaded images/fonts, frames, workers or native
+form submissions. JSON/PDF Blob URLs are download links, not script/image/worker
+sources. No blob: permission, unsafe-eval, or broad source allowance is introduced.
+
+Preview adds these five headers: Content-Security-Policy, X-Content-Type-Options:
+nosniff, X-Frame-Options: DENY, Referrer-Policy: no-referrer, and Permissions-Policy:
+camera=(), microphone=(), geolocation=(). HTML, SPA fallback pages and unversioned
+metadata use Cache-Control: no-cache. Known content-hashed JS/CSS assets use
+public, max-age=31536000, immutable. Backend no-store is not applied globally to
+frontend assets. No HSTS, COOP, COEP or CORP policy is added here.
+
+The generated manifest contains version 1, apiOrigin, the exact headers map,
+SHA-256 digests of built files (including index.html), and a buildId checksum
+binding the origin to the sorted file digests. Preview validates the exact policy,
+canonical origin, allowed file paths, file contents, and checksum before starting.
+Missing, malformed, weakened or stale manifests fail clearly. Changing current
+environment variables does not change an existing preview's policy; rebuild to
+change the backend origin. Assets must be treated as immutable while preview is
+running; restart preview after a rebuild. These checks detect inconsistent build
+artifacts, not malicious replacement of the complete build. The manifest is public
+metadata, not a signed security boundary or independently enforced hosting policy.
+
+Normal `npm --prefix frontend run dev` and its existing /api proxy/HMR remain
+unchanged. Use production preview to inspect the enforced document policy:
+
+```bash
+source "$NVM_DIR/nvm.sh"
+nvm use
+node --test frontend/tests/security-policy.test.mjs
+VITE_API_BASE_URL=https://backend.example.test npm --prefix frontend run build
+npm --prefix frontend run preview -- --host 127.0.0.1 --port 4173 --strictPort
+```
+
+The example backend origin is non-live and only for build verification. Do not
+send requests to it. For local header inspection use curl against the preview:
+
+```bash
+curl -I http://127.0.0.1:4173/
+curl -I http://127.0.0.1:4173/nested/fallback
+curl -I http://127.0.0.1:4173/security-headers.json
+```
+
+Also inspect a JS/CSS asset path listed in the manifest for immutable caching.
+These requests do not execute the frontend or contact the backend. In a browser,
+disable JavaScript for the first header inspection, or block the exact non-live
+backend origin in DevTools before loading the page with JavaScript enabled. An API
+failure is expected with this build; it cannot demonstrate functional scanning.
+Do not relax HTTPS or connect-src merely to reach the HTTP development backend.
+
+Manual acceptance has three distinct stages:
+
+1. Ordinary development at port 5173 with the local backend: verify both bundled
+   scenarios, custom uploads, graph selection/pan/zoom/resize, animations, scanning,
+   remediation/verification, safe errors, and JSON/PDF downloads. This does not
+   verify production CSP.
+2. Built preview at port 4173: inspect document/asset/metadata headers and fallback
+   paths, framing rejection, permission restrictions and browser CSP diagnostics.
+   Full workflow verification under CSP requires a reachable approved HTTPS backend
+   (or an explicitly controlled HTTPS test backend), not the non-live example.
+3. Actual deployment: repeat full workflows and CSP checks against the real HTTPS
+   API, verify CORS and request-ID visibility, asset caching, provider error pages,
+   and final headers on deployed responses. Retain the outstanding Phase 4/5 checks.
+
+No Vercel configuration is created in Phase 6. During Phase 8, establish the real
+backend origin and approved Vercel project root, then transfer the reviewed policy
+into literal frontend/vercel.json header rules before deployment configuration is
+processed. Static JSON does not substitute VITE_API_BASE_URL automatically. Require
+an exact comparison of all five header values with the build manifest before every
+deployment, plus the resource-specific cache rules and matching runtime origin.
+Do not generate the active vercel.json late in the application build and assume it
+will be reread. No account, GitHub integration, deployment or paid feature is needed
+for this phase. Hosting HSTS/TLS behavior remains a deployment verification item.
+
+Automated tests exercise the actual Vite preview middleware with real HTTP request
+and response objects but substitute the TCP listener. They are not live-server or
+browser tests. A successful build does not prove Cytoscape, downloads or other
+workflows function under browser-enforced CSP. Browser compatibility remains open
+until manual evidence exists; policy changes require explicit review.
+
 ### 5. Run checks
 
 Backend unit tests:
