@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "disable_existing_loggers": false,
+  "formatters": {
+    "safe": {
+      "()": "api_safety.SafeJsonFormatter"
+    }
+  },
+  "filters": {
+    "budget": {
+      "()": "api_safety.SafeLogFilter"
+    }
+  },
+  "handlers": {
+    "safe": {
+      "class": "api_safety.SafeStreamHandler",
+      "stream": "ext://sys.stderr",
+      "formatter": "safe",
+      "filters": [
+        "budget"
+      ]
+    }
+  },
+  "root": {
+    "handlers": [
+      "safe"
+    ],
+    "level": "INFO"
+  },
+  "loggers": {
+    "cloud_security": {
+      "handlers": [
+        "safe"
+      ],
+      "level": "INFO",
+      "propagate": false
+    },
+    "uvicorn": {
+      "handlers": [
+        "safe"
+      ],
+      "level": "INFO",
+      "propagate": false
+    },
+    "uvicorn.error": {
+      "handlers": [
+        "safe"
+      ],
+      "level": "INFO",
+      "propagate": false
+    },
+    "uvicorn.access": {
+      "handlers": [],
+      "level": "CRITICAL",
+      "propagate": false,
+      "filters": [
+        "budget"
+      ]
+    }
+  }
+}

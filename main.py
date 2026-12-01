@@ -6,7 +6,8 @@ from threading import Lock
 from urllib.parse import urlsplit
 
 import networkx as nx
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
@@ -19,7 +20,11 @@ from pdf_report import generate_security_report
 from rate_limiting import RateLimiter, RateLimitMiddleware
 from remediation import remediate_scenario
 from risk_explanations import explain_residual_risks
-from scenarios import load_scenario
+from scenarios import SCENARIO_FILES, load_scenario
+from api_safety import (
+    RequestSafetyMiddleware, apply_response_headers, diagnostic, request_metadata,
+    sanitize_validation_errors,
+)
 from security_rules import (
     find_public_database_exposures,
     find_public_ssh_exposures,
@@ -152,7 +157,7 @@ class ProtectedCORSMiddleware(CORSMiddleware):
         await guarded_response(scope, receive, send_preflight)
 
 
-app = FastAPI()
+app = FastAPI(debug=False)
 app.state.rate_limiter = RateLimiter()
 # Safe default behind an unverified proxy. Enable only for a verified peer source.
 app.state.trust_client_address = False
@@ -164,9 +169,38 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
     allow_credentials=False,
-    expose_headers=["Retry-After"],
+    expose_headers=["Retry-After", "X-Request-ID"],
     max_age=600,
 )
+
+app.add_middleware(RequestSafetyMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_response(request: Request, error: RequestValidationError) -> JSONResponse:
+    return JSONResponse({"detail": sanitize_validation_errors(error.errors())}, status_code=422)
+
+
+@app.exception_handler(Exception)
+async def internal_error_response(request: Request, error: Exception) -> JSONResponse:
+    response = JSONResponse({"detail": "An internal server error occurred."}, status_code=500)
+    data = request.scope.get("state", {}).get("api_safety")
+    if data is None:
+        data = request_metadata(request.scope)
+    apply_response_headers(response.raw_headers, data["request_id"])
+    # This response is created outside user middleware. Reuse the active
+    # Starlette header decorator only; never execute its request pipeline.
+    options = next(item.kwargs for item in request.app.user_middleware
+                   if item.cls is ProtectedCORSMiddleware)
+    cors = CORSMiddleware(request.app, **options)
+
+    async def capture_headers(message: Message) -> None:
+        response.raw_headers = message["headers"]
+
+    await cors.send({"type": "http.response.start", "status": 500,
+                     "headers": response.raw_headers},
+                    send=capture_headers, request_headers=request.headers)
+    return response
 
 
 pdf_guard = Lock()
@@ -230,10 +264,9 @@ def get_health() -> dict[str, str]:
 def get_scenario_graph(
     scenario_id: str,
 ) -> dict[str, list[dict[str, object]]]:
-    try:
-        scenario = load_scenario(scenario_id)
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
+    if scenario_id not in SCENARIO_FILES:
+        raise HTTPException(status_code=404, detail=f"Unknown scenario: {diagnostic(scenario_id)}")
+    scenario = load_scenario(scenario_id)
 
     graph = build_graph(scenario)
 
@@ -313,10 +346,9 @@ def analyze_scenario(scenario: Scenario) -> dict[str, object]:
 
 @app.post("/api/scan")
 def scan_scenario(request: ScanRequest) -> dict[str, object]:
-    try:
-        scenario = load_scenario(request.scenario_id)
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
+    if request.scenario_id not in SCENARIO_FILES:
+        raise HTTPException(status_code=404, detail=f"Unknown scenario: {diagnostic(request.scenario_id)}")
+    scenario = load_scenario(request.scenario_id)
 
     return analyze_scenario(scenario)
 

@@ -104,7 +104,7 @@ In the first terminal:
 ```bash
 cd /path/to/Cloud_Security
 source .venv/bin/activate
-python -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
+python -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers --no-access-log --no-server-header --log-config logging_config.json
 ```
 
 The health endpoint is available at `http://127.0.0.1:8000/api/health`.
@@ -167,7 +167,7 @@ is not proof of an end user's identity. Shared NAT/proxy addresses share quotas.
 For a direct local connection only, the explicit opt-in startup command is:
 
 ```bash
-python -c 'import main, uvicorn; main.app.state.trust_client_address = True; uvicorn.run(main.app, host="127.0.0.1", port=8000, workers=1, proxy_headers=False)'
+python -c 'import main, uvicorn; main.app.state.trust_client_address = True; uvicorn.run(main.app, host="127.0.0.1", port=8000, workers=1, proxy_headers=False, access_log=False, server_header=False, log_config="logging_config.json")'
 ```
 
 Do not enable proxy-header trust for arbitrary senders or use
@@ -226,13 +226,14 @@ cross-origin browser access. There are no automatic localhost or preview default
 No actual deployment addresses are supplied here, and no `.env` files are needed.
 
 CORS permits GET and POST, Content-Type plus Starlette's standard safelisted
-headers, and no credentials. Only Retry-After is explicitly exposed; the frontend
+headers, and no credentials. Retry-After and X-Request-ID are explicitly exposed; the frontend
 already reads the safelisted Content-Type and chooses its own PDF filename.
 Preflight permissions may be cached for 600 seconds, subject to browser behavior.
 CORS is a browser access policy, not authentication or a defense against direct
 API requests. Client-IP trust remains independent of Origin headers.
 
-For ordinary requests, the order is CORS response handling, rate limiting, the
+For ordinary requests, request metadata/header handling surrounds CORS response
+handling, rate limiting, the
 existing 524,288-byte body limit, then FastAPI validation and endpoint execution.
 The CORS adapter prepares Starlette's preflight response, but applies rate and
 body checks exactly once before returning it. Rejection precedence is 429, then
@@ -268,10 +269,79 @@ does not make another HTTP request. Animation and proposed-JSON downloads are lo
 Unknown clients still share allowances; multiple users may reach shared caps.
 
 Rejected preflights can appear as network failures to browser JavaScript.
-Provider-generated responses and unexpected outer 500 responses may lack CORS
-headers; outer exception handling remains Phase 5 work. A network failure is not
+Provider-generated responses may lack application CORS headers. Application-generated
+unexpected 500 responses now receive the active Starlette CORS policy and generic JSON. A network failure is not
 proof of a cold start. Actual Render/Vercel HTTPS communication and Render client-IP
 trust remain unverified until authorized deployment (client-IP verification: Phase 9).
+
+### Production-safe errors, headers, and logging
+
+Use the full Uvicorn command above, including `--log-config logging_config.json`,
+`--no-access-log`, and `--no-server-header`. These settings are required for safe
+server logging; importing the application alone does not configure Uvicorn.
+Application logging is quiet until configured. No log files, external collectors,
+new dependencies, or monitoring services are used. The JSON stream goes to stderr.
+Render can capture this stream in its existing dashboard; actual provider behavior
+and retention must still be checked during authorized deployment.
+
+Unexpected application failures return HTTP 500 and
+`{"detail":"An internal server error occurred."}`. Exceptions still propagate to
+the server after response handling; the configured formatter never renders their
+messages, arguments, traceback text, source lines, or locals. Known bundled-file
+loading failures are internal errors; genuinely unknown scenario identifiers stay
+404. Unknown identifier diagnostics are bounded and control characters escaped.
+Validation stays HTTP 422 with `detail` containing error types, bounded useful
+locations/messages, and allowlisted finite numeric constraints such as
+`ctx.max_length`. Submitted `input`, exception context, and documentation URLs are
+removed. Unknown error messages/types receive generic replacements. Short identifier
+field names and bounded graph identifiers remain intentional client diagnostics;
+this does not promise to conceal every user-chosen identifier from its submitter.
+They are never included in application logs.
+
+Every application HTTP response, including health checks, PDFs, preflights and
+errors, receives `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+`Referrer-Policy: no-referrer`, and a generated `X-Request-ID`. Supplied request IDs
+are ignored. Each preflight and subsequent request has its own ID. Approved origins
+can read the ID and Retry-After through CORS. Existing PDF Content-Disposition,
+Content-Type, Retry-After, CORS permission headers and max-age are preserved.
+No HSTS, CSP, framing policy, or other Phase 6 frontend policy is added. No-store
+instructs HTTP caches; it does not erase downloaded PDFs or prevent deliberate
+application storage. Browser preflight-cache behavior still needs manual acceptance.
+
+Application JSON log fields are UTC timestamp, level, fixed event, request ID,
+normalized method, fixed route/template, status, monotonic duration in milliseconds,
+outcome, and suppressed count. Unexpected errors may include a bounded exception
+class and a project filename/line number, never an absolute path. Server records
+use generic server-event/server-error labels and never interpolate raw arguments.
+Request/response bodies, query strings, cookies, credentials, client IPs, uploaded
+infrastructure and reports are not logged. Successful exact health checks are quiet.
+Client errors and busy reports use WARNING; unexpected failures use ERROR.
+
+One shared process-local budget permits at most 60 INFO, 20 WARNING and 10 ERROR
+records per fixed 60-second logging window. These are not API quotas. Counters are
+lock-protected, use monotonic time, and saturate at 2,147,483,647 suppressed records.
+The next admitted record in that category reports accumulated suppression. There
+is no timer/job to flush idle summaries. ERROR capacity is separate from lower
+levels. Application, root and Uvicorn records share the configured handler/filter;
+logger propagation is disabled on named loggers. Access records are explicitly
+filtered even if emitted directly, avoiding Python's last-resort handler fallback.
+Formatting, filtering and stream-output errors are dropped without recursive logging
+and cannot change API results or mask the original request exception.
+
+Logging budgets reset with process restarts. Some request IDs will have no retained
+log record because of suppression, output failure, or provider retention. Request
+duration measures the ASGI request lifetime; cancellation does not imply a worker
+stopped. The PDF worker continues to own its reservation until completion. Failures
+after response headers were sent cannot become a replacement 500; they propagate
+without sending a second response-start. Production-safe logging trades full
+tracebacks and verbose startup messages for minimal records; debug with synthetic
+local reproductions. Do not enable telemetry exporters or alternate raw log handlers
+without reviewing their data collection separately.
+
+Phase 4 browser acceptance remains outstanding. Verify readable cross-origin 500
+responses and X-Request-ID, PDF downloads, preflight caching, and the real log stream
+manually. Provider-generated errors, HTTPS/HSTS ownership and Render client-IP trust
+remain production verification tasks (client-IP trust: Phase 9).
 
 ### 5. Run checks
 
@@ -300,6 +370,7 @@ must fail. The build itself does not contact the configured origin.
 Focused CORS and middleware checks:
 
 ```bash
+.venv/bin/python -B -m unittest discover -s tests -p 'test_api_safety.py' -v
 .venv/bin/python -B -m unittest discover -s tests -p 'test_cors_api.py' -v
 ```
 
@@ -313,7 +384,7 @@ import uvicorn
 sys.path.insert(0, "tests")
 from test_cors_api import cors_test_application
 with cors_test_application(["http://127.0.0.1:5173"]) as application:
-    uvicorn.run(application, host="127.0.0.1", port=8000, workers=1, proxy_headers=False)
+    uvicorn.run(application, host="127.0.0.1", port=8000, workers=1, proxy_headers=False, access_log=False, server_header=False, log_config="logging_config.json")
 PY
 ```
 

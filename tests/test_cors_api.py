@@ -12,6 +12,7 @@ from starlette.middleware import Middleware
 import main
 from main import ProtectedCORSMiddleware, RequestSizeLimitMiddleware, app, parse_cors_origins
 from rate_limiting import RateLimiter, RateLimitMiddleware
+from api_safety import RequestSafetyMiddleware
 from scenarios import load_scenario
 
 
@@ -107,12 +108,12 @@ class CorsApiTests(unittest.IsolatedAsyncioTestCase):
 
     def test_registered_middleware_order_and_policy(self):
         self.assertEqual([item.cls for item in app.user_middleware],
-                         [ProtectedCORSMiddleware, RateLimitMiddleware, RequestSizeLimitMiddleware])
-        options = app.user_middleware[0].kwargs
+                         [RequestSafetyMiddleware, ProtectedCORSMiddleware, RateLimitMiddleware, RequestSizeLimitMiddleware])
+        options = app.user_middleware[1].kwargs
         self.assertEqual(options["allow_methods"], ["GET", "POST"])
         self.assertEqual(options["allow_headers"], ["Content-Type"])
         self.assertFalse(options["allow_credentials"])
-        self.assertEqual(options["expose_headers"], ["Retry-After"])
+        self.assertEqual(options["expose_headers"], ["Retry-After", "X-Request-ID"])
         self.assertEqual(options["max_age"], 600)
         self.assertNotIn("allow_origin_regex", options)
 
@@ -294,7 +295,7 @@ class CorsApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(messages[0]["status"], status)
             self.assert_origin(messages)
             headers = dict(messages[0]["headers"])
-            self.assertEqual(headers[b"access-control-expose-headers"], b"Retry-After")
+            self.assertEqual(headers[b"access-control-expose-headers"], b"Retry-After, X-Request-ID")
             self.assertEqual(headers[b"content-type"], b"application/json")
             if status in (429, 503):
                 self.assertEqual(headers[b"retry-after"], b"60" if status == 429 else b"30")
