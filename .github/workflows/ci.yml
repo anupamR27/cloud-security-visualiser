@@ -1,0 +1,185 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_CACHE_DIR: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - name: Install application dependencies
+        id: app_install
+        run: |
+          python -m venv "$RUNNER_TEMP/app-venv"
+          "$RUNNER_TEMP/app-venv/bin/python" -m pip install --only-binary=:all: pip==26.3
+          "$RUNNER_TEMP/app-venv/bin/python" -m pip uninstall --yes setuptools
+          "$RUNNER_TEMP/app-venv/bin/python" -m pip install --only-binary=:all: -r requirements.txt
+      - name: Install PDF test utility
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends poppler-utils
+          command -v pdftotext
+      - name: Check application dependencies
+        run: '"$RUNNER_TEMP/app-venv/bin/python" -m pip check'
+      - name: Backend tests
+        run: '"$RUNNER_TEMP/app-venv/bin/python" -B -m unittest discover -s tests -v'
+      - name: Install isolated audit tooling
+        id: audit_install
+        if: ${{ !cancelled() && steps.app_install.outcome == 'success' }}
+        run: |
+          python -m venv "$RUNNER_TEMP/audit-venv"
+          "$RUNNER_TEMP/audit-venv/bin/python" -m pip install --only-binary=:all: pip==26.3
+          "$RUNNER_TEMP/audit-venv/bin/python" -m pip uninstall --yes setuptools
+          "$RUNNER_TEMP/audit-venv/bin/python" -m pip install --only-binary=:all: -r requirements-dev.txt
+          "$RUNNER_TEMP/audit-venv/bin/python" -m pip check
+      - name: Audit both Python environments and verify coverage
+        if: ${{ !cancelled() && steps.app_install.outcome == 'success' && steps.audit_install.outcome == 'success' }}
+        shell: python
+        run: |
+          import collections
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          def package_key(package):
+              return re.sub(r"[-_.]+", "-", package["name"]).lower(), package["version"]
+
+          # Query each interpreter, not the runner's or the auditor's package list.
+          inventory_code = """
+          import importlib.metadata, json, sysconfig
+          print(json.dumps({
+              "paths": sorted({sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}),
+              "packages": [{"name": d.metadata["Name"], "version": d.version}
+                           for d in importlib.metadata.distributions()]
+          }))
+          """
+          temporary = pathlib.Path(os.environ["RUNNER_TEMP"])
+          auditor = temporary / "audit-venv/bin/python"
+          failed = False
+          for environment in ("app-venv", "audit-venv"):
+              print(f"Auditing {environment}", flush=True)
+              try:
+                  inventory = json.loads(subprocess.check_output(
+                      [str(temporary / environment / "bin/python"), "-I", "-B", "-c", inventory_code],
+                      text=True, timeout=30,
+                  ))
+                  expected = collections.Counter(map(package_key, inventory["packages"]))
+                  command = [str(auditor), "-I", "-B", "-m", "pip_audit", "--strict", "--format", "json",
+                             "--progress-spinner", "off", "--timeout", "15",
+                             "--cache-dir", str(temporary / "audit-http-cache" / environment)]
+                  for path in inventory["paths"]:
+                      command.extend(["--path", path])
+                  result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+                  print(result.stdout)
+                  print(result.stderr, file=sys.stderr)
+                  report = json.loads(result.stdout)
+                  packages = report["dependencies"]
+                  if (not expected or not isinstance(packages, list)
+                          or any(not isinstance(p, dict) or "skip_reason" in p
+                                 or not isinstance(p.get("vulns"), list) for p in packages)
+                          or collections.Counter(map(package_key, packages)) != expected):
+                      print(f"::error::{environment}: incomplete audit coverage")
+                      failed = True
+                      continue
+                  print(f"Coverage verified: {sum(expected.values())} installed packages, including packaging tools")
+                  vulnerable = [p for p in packages if p["vulns"]]
+                  if vulnerable:
+                      print(f"::error::{environment}: vulnerabilities found in {len(vulnerable)} packages")
+                      failed = True
+                  if result.returncode not in (0, 1) or (result.returncode == 1 and not vulnerable):
+                      print(f"::error::{environment}: audit infrastructure failure (exit {result.returncode})")
+                      failed = True
+                  elif not vulnerable:
+                      print(f"{environment}: complete audit, no known vulnerabilities")
+              except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+                  print(f"::error::{environment}: audit incomplete / infrastructure failure: {error}")
+                  failed = True
+          sys.exit(1 if failed else 0)
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
+      NPM_CONFIG_UPDATE_NOTIFIER: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install frontend dependencies
+        id: npm_install
+        run: npm --prefix frontend ci --no-audit --no-fund
+      - name: Frontend security tests
+        run: node --test frontend/tests/security-policy.test.mjs
+      - name: TypeScript and production build
+        env:
+          VITE_API_BASE_URL: https://backend.example.test
+        run: npm --prefix frontend run build
+      - name: Audit all frontend dependencies
+        if: ${{ !cancelled() && steps.npm_install.outcome == 'success' }}
+        working-directory: frontend
+        run: |
+          node --input-type=module <<'JS'
+          import { spawnSync } from 'node:child_process';
+          const result = spawnSync('npm', [
+            'audit', '--json', '--package-lock-only', '--include=dev',
+            '--include=optional', '--include=peer', '--audit-level=low',
+          ], { encoding: 'utf8', timeout: 180000, maxBuffer: 10 * 1024 * 1024 });
+          console.log(result.stdout || '');
+          console.error(result.stderr || '');
+          try {
+            if (result.error) throw result.error;
+            const report = JSON.parse(result.stdout);
+            if (report.error) throw new Error('npm registry/audit error');
+            const counts = report.metadata?.vulnerabilities;
+            const levels = ['info', 'low', 'moderate', 'high', 'critical'];
+            if (report.auditReportVersion !== 2 || !counts
+                || !report.vulnerabilities || Array.isArray(report.vulnerabilities)
+                || !levels.every(level => Number.isInteger(counts[level]) && counts[level] >= 0)
+                || counts.total !== levels.reduce((sum, level) => sum + counts[level], 0)
+                || counts.total !== Object.keys(report.vulnerabilities).length
+                || !(report.metadata.dependencies?.total > 0)) {
+              throw new Error('incomplete npm audit coverage');
+            }
+            if (counts.total > 0) {
+              console.error(`::error::npm vulnerabilities found: ${counts.total}`);
+              process.exitCode = 1;
+            }
+            // npm's low threshold does not fail on info-only reports; we do.
+            if (result.status !== (counts.total > counts.info ? 1 : 0)) {
+              throw new Error(`unexpected npm audit exit status: ${result.status}`);
+            }
+            if (counts.total === 0) console.log('Complete npm audit, no known vulnerabilities');
+          } catch (error) {
+            console.error(`::error::npm audit incomplete / infrastructure failure: ${error.message}`);
+            process.exitCode = 1;
+          }
+          JS

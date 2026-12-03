@@ -2,3 +2,11 @@ prd.md
 .venv/
 __pycache__/
 *.pyc
+
+# Local configuration at any repository depth; examples must contain no secrets.
+.env
+.env.*
+!.env.example
+
+.venv-phase7d/
+.phase7d-backup/

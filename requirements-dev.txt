@@ -1,0 +1,2 @@
+# CI/local audit tooling only; install in a separate environment.
+pip-audit==2.10.1

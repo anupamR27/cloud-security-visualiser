@@ -53,10 +53,10 @@ See [Architecture](docs/ARCHITECTURE.md) for module responsibilities and request
 
 The commands below target macOS or Linux. Run them from a project checkout.
 
-The tested runtimes are Python **3.11.9** (`.python-version`), Node.js
-**24.22.2** (`.nvmrc`), and npm **11.19.1** (bundled with that Node installation).
+The tested runtimes are Python **3.11.18** (`.python-version`), Node.js
+**24.23.0** (`.nvmrc`), and npm **11.21.3** (bundled with that Node installation).
 Use Python 3.11 and Node 24 for this project. Python version managers such as
-pyenv can read `.python-version`; otherwise select Python 3.11.9 explicitly.
+pyenv can read `.python-version`; otherwise select Python 3.11.18 explicitly.
 The file does not change a system Python installation.
 
 `requirements.txt` pins the six direct backend dependencies and automatically
@@ -73,14 +73,22 @@ For the frontend, keep `package.json` and `package-lock.json` together and use
 the repository root before running npm commands; this avoids accidentally using
 an older system or Homebrew Node executable. No global shell changes are needed.
 
+These installation examples are for a new checkout. On the migrated Phase 7D Mac,
+use the explicit commands in [Phase 7D local development](#phase-7d-local-development)
+below. They select the private runtimes without changing global defaults; the
+original `.venv` is retained only for rollback.
+
 ### 1. Install backend dependencies
 
 ```bash
 cd /path/to/Cloud_Security
-python3.11 --version  # Expected baseline: Python 3.11.9
+python3.11 --version  # Expected: Python 3.11.18
+test ! -e .venv
 python3.11 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install --only-binary=:all: pip==26.3
+python -m pip uninstall --yes setuptools
+python -m pip install --only-binary=:all: -r requirements.txt
 ```
 
 ### 2. Install frontend dependencies with Node 24
@@ -92,8 +100,8 @@ cd /path/to/Cloud_Security
 source "$NVM_DIR/nvm.sh"
 nvm install
 nvm use
-node --version  # v24.22.2
-npm --version   # 11.19.1
+node --version  # v24.23.0
+npm --version   # 11.21.3
 npm --prefix frontend ci
 ```
 
@@ -617,3 +625,524 @@ No report database or persistent report storage is used.
 - Remediation is targeted and one-pass, so residual risks may remain.
 - “No detected risks” means only that the current rules found none; it is not a security guarantee.
 - Large valid graphs can become visually crowded.
+
+## Dependency security and CI (Phase 7B)
+
+`.github/workflows/ci.yml` runs on pushes to `main` and pull requests targeting
+`main`. It has two independent jobs on standard `ubuntu-24.04` GitHub-hosted
+runners, each with a 15-minute timeout. Superseded runs are cancelled. **CI does
+not deploy anything.** It needs no repository secrets or external credentials.
+Standard hosted runners are free for this public repository; do not select paid
+larger runners, paid services or storage. The project budget remains **₹0**.
+
+The workflow grants only `contents: read`, disables persisted checkout credentials,
+and pins the three official actions to verified full commit SHAs with release
+comments. It uses `pull_request`, never `pull_request_target`, and does not insert
+pull-request text into shell commands. It uploads no artifacts and restores or
+saves no dependency caches. Package-manager/advisory HTTP data used within a run
+stays on the disposable runner; pip's package cache and setup-node's automatic
+package-manager caching are disabled.
+
+| Job | Checks |
+|---|---|
+| `backend` | Existing Python pin; isolated application install with existing constraints; `poppler-utils` and `pdftotext` presence; `pip check`; full unittest suite; isolated audit-tool install; audits of both complete environments |
+| `frontend` | Existing Node pin; `npm ci`; frontend security tests; TypeScript and Vite production build; complete npm dependency audit including development dependencies |
+
+The build-only API origin is `https://backend.example.test`. The build does not
+contact it and the resulting artifact is not a deployment artifact. The PDF
+utility is installed before testing so PDF text assertions do not silently skip
+because `pdftotext` is absent.
+
+### Audit coverage and failures
+
+`requirements-dev.txt` pins `pip-audit==2.10.1`. Install it separately from the
+application, so the scanner cannot change the dependency versions under test.
+Its transitive dependencies are resolved at installation time and are themselves
+audited; this tooling file is not a complete hash-verified lockfile.
+
+The Python audit step queries each environment's own interpreter for its installed
+package names, versions and site-package paths. `package_key(package)` converts a
+package record to a normalized `(name, version)` pair, so hyphen/underscore/case
+differences do not create false mismatches. The workflow compares the complete
+inventory with `pip-audit --strict --format json --path ...` results, including pip
+and any installed setuptools. Missing, additional, duplicate, skipped or version-mismatched
+records fail coverage. The application and scanner environments are both checked,
+even if the first audit fails.
+
+Both jobs still run their audit steps after successful dependency installation
+when tests or the build fail, unless the workflow is cancelled. A failed audit
+tool installation fails the backend job; it cannot become a clean audit.
+
+- **Clean:** valid complete output, matching Python inventory, no vulnerabilities,
+  and a successful tool exit.
+- **Vulnerabilities:** findings are printed as JSON and fail the job. All npm
+  severities, including informational findings, block the job.
+- **Incomplete coverage:** skipped/missing Python packages or incomplete npm
+  result metadata fail the job.
+- **Infrastructure failure:** network errors, timeouts, malformed output and
+  unexpected exit statuses fail the job as incomplete, not as clean results.
+
+There are no ignored advisories, automatic fixes or `continue-on-error` security
+steps. An audit finds known package advisories; it does not prove exploitability,
+detect all malicious packages, audit the operating system or replace runtime
+security maintenance. `pip check` checks compatibility, not vulnerabilities.
+
+### Local verification without changing existing installations
+
+From the repository root, use the pinned Python and create temporary environments.
+On the Phase 7C Mac, first set `python_bin` to the private interpreter shown below;
+elsewhere set it to the verified Python 3.11.18 executable:
+
+```bash
+verification_dir="$(mktemp -d)"
+"$python_bin" -I -c 'import sys; assert sys.version_info[:3] == (3, 11, 18)'
+for environment in app-venv audit-venv; do
+  "$python_bin" -B -m venv "$verification_dir/$environment"
+  "$verification_dir/$environment/bin/python" -m pip install --no-cache-dir --only-binary=:all: pip==26.3
+  "$verification_dir/$environment/bin/python" -m pip uninstall --yes setuptools
+done
+"$verification_dir/app-venv/bin/python" -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+"$verification_dir/audit-venv/bin/python" -m pip install --no-cache-dir --only-binary=:all: -r requirements-dev.txt
+"$verification_dir/audit-venv/bin/python" -m pip check
+command -v pdftotext  # Required for PDF content checks; do not accept missing-tool skips.
+"$verification_dir/app-venv/bin/python" -m pip check
+"$verification_dir/app-venv/bin/python" -B -m unittest discover -s tests -v
+```
+
+Run the exact Python audit/coverage logic from the workflow, using the temporary
+environments above. This command needs network access. A failure must be reviewed;
+it must never be treated as a clean result:
+
+```bash
+RUNNER_TEMP="$verification_dir" "$verification_dir/app-venv/bin/python" -B - <<'PY'
+from pathlib import Path
+import yaml
+workflow = yaml.safe_load(Path('.github/workflows/ci.yml').read_text())
+code = workflow['jobs']['backend']['steps'][-1]['run']
+exec(compile(code, '.github/workflows/ci.yml:python-audit', 'exec'))
+PY
+```
+
+For individual diagnostic audits, use the separate scanner with `--strict
+--format json --path <target-site-packages> --cache-dir <temporary-directory>`.
+Obtain the target path with that environment's Python:
+`python -c 'import sysconfig; print(sysconfig.get_path("purelib"))'`. Do not audit
+only `requirements.txt` and assume that packaging tools were included.
+
+Copy frontend source into the temporary directory before installing or building.
+On the Phase 7C Mac, select the private Node binary with the subshell PATH shown
+below instead of the two general nvm selection commands:
+
+```bash
+mkdir "$verification_dir/frontend"
+tar -C frontend --exclude=node_modules --exclude=dist --exclude='*.tsbuildinfo' --exclude='.env*' -cf - . | tar -C "$verification_dir/frontend" -xf -
+source "$NVM_DIR/nvm.sh"
+nvm use
+(
+  cd "$verification_dir/frontend"
+  npm ci --no-audit --no-fund
+  node --test tests/security-policy.test.mjs
+  VITE_API_BASE_URL=https://backend.example.test npm run build
+  npm audit --json --package-lock-only --include=dev --include=optional --include=peer --audit-level=info
+)
+```
+
+The production build includes TypeScript checking. Do not run `npm audit fix` or
+upgrade packages just to make a check green. Local macOS verification does not
+establish Linux runner compatibility or actual GitHub event execution.
+
+### Dependency updates and manual GitHub settings
+
+Dependabot checks pip at `/`, npm at `/frontend`, and GitHub Actions at `/` weekly
+on Monday at 09:00 Asia/Kolkata, with at most two open version-update PRs per
+ecosystem. There is no grouping or automatic merging. Security-update PRs have
+separate GitHub limits; the version-update limit is not a cap on security alerts.
+
+Review Python updates across `requirements.txt`, `constraints.txt` and
+`requirements-dev.txt` together. Keep npm's manifest and lockfile synchronized.
+Preserve action SHA pins and version comments. Review release notes, install
+cleanly, run tests/builds and both audits, then merge manually. Dependabot's actual
+handling of `-c constraints.txt` and the development-tool file must be verified
+through real update PRs; configuration alone does not prove complete coverage.
+Runtime pins and embedded packaging-tool bootstrap versions need explicit review.
+
+The owner must verify these settings; local implementation cannot enable them:
+
+1. **Required for CI:** Settings → Actions → General: enable Actions and allow
+   `actions/checkout`, `actions/setup-python` and `actions/setup-node`. Set default
+   workflow permissions to read-only contents/packages and leave workflow PR
+   creation/approval disabled. No repository secrets are needed.
+2. **Required for dependency monitoring:** Settings → Security / Advanced Security:
+   verify dependency graph, Dependabot alerts and Dependabot security updates.
+3. **Recommended:** enable free public-repository secret scanning and push
+   protection; require approval for external contributors' workflow runs; require
+   full SHA action pins where the setting is available.
+4. **Recommended after actual CI runs:** Settings → Rules → Rulesets: protect
+   `main` with the observed `backend` and `frontend` checks. A single maintainer
+   should not require another approving reviewer or code-owner approval. Configure
+   an administrator emergency bypass and verify the merge path before enforcement.
+
+The root ignore rules cover `.env` and `.env.*` at every repository depth while
+allowing deliberately public `.env.example` templates. Templates and `VITE_*`
+variables must never contain secrets. Ignore rules do not remove already tracked
+files or scan Git history. Existing untracked Postman files were not modified or
+ignored; review exported environments, authorization data and saved responses
+before explicitly staging them. A limited filename/content check is not a full
+secret scan. Avoid blanket `git add .` while those files remain unreviewed.
+
+### Phase 7B baseline findings
+
+Phase 7B local verification on 2026-12-02 passed 166 backend tests (no skips),
+15 frontend security tests, TypeScript and the production build. Complete Python
+audits intentionally failed: the fresh application environment covered 29 packages
+and found issues in `opentelemetry-api 1.45.1`, `pip 24.0` and `setuptools 65.5.0`;
+the separate scanner environment covered 30 packages and found issues in pip and
+setuptools. The unchanged existing environment covered 29 packages and found
+issues in OpenTelemetry and setuptools; its pip 26.2.2 had no reported findings.
+Some advisory records repeat the same ID: count unique IDs when reporting issues.
+The npm lockfile audit included development dependencies and reported zero findings.
+
+The Phase 7B findings included:
+
+- OpenTelemetry: CVE-2026-126360 (fixed in 1.45.2).
+- Fresh-environment pip: CVE-2025-8869, CVE-2026-1703, CVE-2026-3219,
+  CVE-2026-6357, CVE-2026-8643 and CVE-2026-13346.
+- Setuptools: CVE-2022-40897, CVE-2024-6345, CVE-2025-47273,
+  CVE-2026-59890 and GHSA-xmj3-9gf7-h52w.
+- Python 3.11.9 is an outdated patch. Node 24.22.2 also predates newer security fixes.
+
+No remediation was applied in Phase 7B. Phase 7C subsequently verified the
+replacement environments described below. The existing project environments
+still retain their original versions and findings pending approved migration.
+
+Python 3.11.18 is source-only: official 3.11 binary installers ended at 3.11.9.
+Its source build, private TLS library and dependency wheels were verified on this
+Apple Silicon Mac in Phase 7C. Newer supported Python minors provide longer support but
+require broader compatibility testing. GitHub's Python manifest lists a 3.11.18
+Ubuntu 24.04 build; Render documents support for released versions through
+`.python-version`. Neither fact establishes a successful project deployment.
+
+References: [Python 3.11.18](https://www.python.org/downloads/release/python-31118/),
+[Python support lifecycle](https://devguide.python.org/versions/),
+[GitHub Python builds](https://github.com/actions/python-versions/blob/main/versions-manifest.json),
+[Render Python versions](https://render.com/docs/python-version),
+[Node 24.22.3 security release](https://nodejs.org/en/blog/release/v24.22.3),
+[Node 24.23.0](https://nodejs.org/en/blog/release/v24.23.0).
+
+Still pending: clean Linux CI execution, real push/PR and Dependabot behavior,
+manual GitHub settings, existing-environment migration, native-library advisory
+follow-up, production browser CORS,
+application functionality under production CSP, Render proxy/client-IP trust,
+request timeout handling and direct deployed-backend request-size verification.
+Existing automated body-size tests and manual frontend file-size rejection are
+separate evidence. Earlier user-verified local workflows remain recorded; they
+were not repeated as browser tests here. **Phase 7 is not complete while these
+phase-specific vulnerability and remote CI checks remain open.**
+
+### Phase 7C isolated verification and maintenance
+
+Installation and tests completed on 2026-12-02; recovery and final documentation
+review completed on 2026-12-03. Successful suites were reused during recovery.
+The five Phase 7C files are `.python-version`, `.nvmrc`, `constraints.txt`,
+`.github/workflows/ci.yml` and this README. Earlier Phase 7B work remains intact.
+No application functions, graph algorithms or frontend dependencies changed.
+
+The application constraint moves OpenTelemetry API from 1.45.1 to 1.45.2.
+Both new environments bootstrap pip 26.3 and remove setuptools. Wheel-only
+installation, `pip check`, the application suite and working audit tooling
+establish that setuptools is unnecessary for this tested dependency set.
+The approved setuptools 84.2.1 fallback was not needed. If a future dependency
+requires it or lacks a compatible wheel, stop and review rather than silently
+reintroducing an old build tool. CI performs the same bootstrap before installing
+dependencies and retains complete inventory-checked audits, including pip.
+
+#### Mac runtime locations and source integrity
+
+Everything installed for this verification is under
+`$HOME/.local/share/cloud-security-phase7c` (about 1.6 GiB including sources,
+build outputs, caches and verification copies):
+
+| Component | Relative location | Verification |
+|---|---|---|
+| pyenv v2.8.15 | `pyenv/` | Official commit `03ffc48ef3cd33808899773df586f3cc7f74470a`; lightweight tag, no tag-signature claim |
+| OpenSSL 3.5.10 | `openssl-3.5.10/` | Official checksum and OpenPGP signature; about 19 MiB |
+| Python 3.11.18 ARM64 | `pyenv/versions/3.11.18/` | Official checksum matched pinned pyenv recipe; OpenPGP signature; about 261 MiB |
+| Node 24.23.0 ARM64, npm 11.21.3 | `nvm/versions/node/v24.23.0/` | nvm SHA-256 verification; publisher signature not independently verified |
+| Application / audit environments | `verification/app-venv/`, `verification/audit-venv/` | Fresh environments; no existing environment replaced |
+| Frontend verification copy | `verification/project/frontend/` | Separate `node_modules` and build output |
+| Evidence | `logs/`, `downloads/` | Command traces, build/test/audit logs, archives, checksums and signatures |
+
+Verified archive SHA-256 values:
+
+```text
+openssl-3.5.10.tar.gz
+809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+Python-3.11.18.tar.xz
+9120e0a653868f6e3698d36cdd99e5a58903ec9469e448f21d98f7b16d8fa290
+node-v24.23.0-darwin-arm64.tar.xz
+4826b81554389e505b393282725544a0dbf3604701d6a1f3701810632200c017
+```
+
+OpenSSL's signing primary-key fingerprint was
+`B146647E45A7B33947AB226B2A2C87D161692D40`; Python's was
+`A035C8C19219BA821ECEA86B64E628F8D684696D`. Fingerprints were checked against
+upstream-published references before signature verification using the existing
+GPG tool and a private keyring. GPG reported good signatures and undefined local
+owner trust; no personal trust certification was added. A checksum confirms
+matching bytes; a signature additionally checks the signing key. These are
+distinct checks, neither a guarantee that software has no vulnerabilities.
+
+The existing nvm script was sourced with a private `NVM_DIR` for installation.
+This preserves the original nvm default alias `24` and its resolved runtime.
+No Homebrew package, shell startup file, global runtime default, project `.venv`
+or project `frontend/node_modules` was modified. No sudo was used on the Mac.
+
+Select the verified runtimes explicitly; run these from the repository root:
+
+```bash
+runtime_root="$HOME/.local/share/cloud-security-phase7c"
+python_bin="$runtime_root/pyenv/versions/3.11.18/bin/python3.11"
+app_python="$runtime_root/verification/app-venv/bin/python"
+"$python_bin" -I -B -c 'import sys,ssl; print(sys.version); print(ssl.OPENSSL_VERSION)'
+"$app_python" -B -m unittest discover -s tests -v
+(
+  export PATH="$runtime_root/nvm/versions/node/v24.23.0/bin:$PATH"
+  cd "$runtime_root/verification/project/frontend"
+  node --test tests/security-policy.test.mjs
+  VITE_API_BASE_URL=https://backend.example.test npm run build
+)
+```
+
+To exercise the isolated application without replacing `.venv`, start
+`"$app_python" -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers --no-access-log --no-server-header --log-config logging_config.json`.
+In a second terminal use `curl --fail http://127.0.0.1:8000/api/health`.
+Start the private frontend copy with `npm run dev -- --host 127.0.0.1` inside the
+same Node-selection subshell and open Vite's printed URL. These are manual
+exercise instructions, not a claim of new browser verification.
+
+#### Saved results, skips and warnings
+
+| Check | Saved result |
+|---|---|
+| OpenSSL suite | PASS; 349 test files, 4,486 tests; 25 skipped recipes for unavailable/build-specific features |
+| Python runtime smoke checks | PASS; ARM64, private TLS linkage, 128 loaded CA certificates, verified PyPI HTTPS, SQLite/readline/hashlib/ctypes/compression and temporary venv creation |
+| CPython regression groups | All 8 OK; runner reports 1,466 tests run, 120 skipped, no failures/errors |
+| Backend | 166 passed; 0 failures, errors or skips, including PDF content tests with `pdftotext` |
+| Frontend security | 15 passed; 0 failures, skips or cancellations |
+| TypeScript and production build | Passed |
+| CI verification cases | 27 passed; 0 failures, errors or skips |
+| Application Python audit | All 28 installed packages covered; zero findings |
+| Audit-tool Python audit | All 29 installed packages covered; zero findings |
+| npm audit | 120 dependencies in metadata; all severity counts zero |
+
+The CPython skips are recorded individually in `logs/cpython-tests-verbose.log`:
+platform-specific tests, unavailable legacy TLS/debug features, tests disabled
+upstream, resource-intensive memory/CPU/walltime tests, external network/urlfetch
+tests, and environment/locale conditions. No entire regression group was skipped.
+External PyPI HTTPS was checked separately. This is not a claim that all optional
+CPython resource modes were exercised. OpenSSL skip reasons are in
+`logs/openssl-tests.log`; optional FIPS/compression and other unavailable features
+were not enabled solely to suppress skips.
+
+Recorded warnings: 560 Python build warning lines (mostly repeated duplicate
+rpaths and a not-yet-created installation library path; also obsolete
+`-single_module`, missing `/usr/lib/termcap`, and private pip scripts outside PATH),
+one backend Starlette/httpx deprecation warning, Vite's existing chunk-size warning,
+and GPG's local-owner-trust notices. Required runtime modules and final TLS linkage
+passed verification. No dependency or build settings were changed to hide warnings.
+
+#### Native libraries and remaining security concerns
+
+`otool -L` confirms `_ssl` and `_hashlib` load the private OpenSSL 3.5.10 libraries.
+Other modules still load Homebrew SQLite 3.53.4, readline from the 8.3.3 keg
+(runtime API reports 8.3), and xz/liblzma 5.8.3. macOS supplies zlib (reports
+1.2.12), bzip2, libffi and ncurses; Python bundles Expat 2.9.0. OS library version
+strings alone do not establish Apple's backport status. Future Homebrew changes
+can affect these shared dependencies even though this installation changed none.
+
+- Installed liblzma 5.8.3 is in the affected range for
+  [GHSA-5qpq-xqfv-j9pg](https://tukaani.org/xz/invalid-write-after-reinit.html).
+  It requires a specific decoder reinitialization sequence after allocation
+  failure; upstream says .xz and raw-stream decoders are unaffected. Fixed in
+  5.8.4. Application exploitability was not demonstrated; no upgrade was approved.
+- Node's `process.versions.openssl` reports **3.5.9**, independent of private
+  Python OpenSSL. The [December 1 OpenSSL advisory](https://openssl-library.org/news/secadv/20261201.txt)
+  includes low-severity CVE-2026-120666, fixed in 3.5.10, involving AES-SIV with
+  authenticated data supplied after plaintext. Node-specific reachability and
+  backport status have not been established. A private Python OpenSSL upgrade does
+  not patch Node's bundled library; follow upstream Node releases and review any
+  further runtime change separately. The advisory's OpenSSL 4-only issues must
+  not be attributed to this Node build solely from that advisory.
+- Shared Homebrew OpenSSL 3.6.3 remains untouched, has known advisories, and belongs
+  to an unsupported branch. Other software using it is not remediated here.
+- The base private Python and its `ensurepip` wheels retain pip 24.0 and setuptools
+  79.0.1. They are bootstrap tooling, not the two clean audited environments.
+  Do not use the base interpreter's pip to install application packages. Every
+  newly created venv needs the explicit pip upgrade and setuptools removal above.
+  Existing project environments also retain their original findings until migration.
+
+Package audits cover installed Python/npm packages, not all native code, bundled
+runtime components or the OS. The runtime as a whole is not declared vulnerability-free.
+
+#### Maintenance and original Phase 7D migration plan
+
+For private OpenSSL maintenance, check the official
+[support/download page](https://openssl-library.org/source/) and
+[advisories](https://openssl-library.org/news/vulnerabilities/), then record the
+installed version with `"$runtime_root/openssl-3.5.10/bin/openssl" version -a`.
+Rebuilding for an approved update requires a new sibling installation directory:
+verify the new release checksum and signature, build and run `make test`, install
+with private `--prefix`, `--openssldir` and `--libdir=lib`, then rebuild Python with
+explicit `--with-openssl`, rpath, include and library paths. Keep Homebrew/MacPorts
+autodiscovery disabled and explicitly supply the retained dependencies. The exact
+original commands and flags are saved in `logs/runtime-build-commands.log`.
+Do not replace live libraries in place or blindly replay a trace as a script.
+Repeat TLS/linkage checks, CPython tests, fresh environment bootstrapping, application
+tests and complete audits before selecting a replacement. Retain the old prefix
+until its users have been migrated; dependency failure requires review, not fallback.
+
+The private CA bundle was copied from `/etc/ssl/cert.pem`; it does not follow
+macOS Keychain additions automatically. After a trusted OS CA-bundle update,
+refresh only the private copy, first validating the candidate with the new Python:
+
+```bash
+ca_dir="$runtime_root/openssl-3.5.10/ssl"
+cp /etc/ssl/cert.pem "$ca_dir/cert.pem.candidate"
+"$python_bin" -I -B - "$ca_dir/cert.pem.candidate" <<'PY'
+import ssl, sys, urllib.request
+context = ssl.create_default_context(cafile=sys.argv[1])
+assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+assert context.cert_store_stats()['x509_ca'] > 0
+with urllib.request.urlopen('https://pypi.org/simple/pip/', context=context, timeout=30) as response:
+    assert response.status == 200
+PY
+# Proceed only if validation succeeded; preserve the old bundle for rollback.
+```
+
+After successful validation, copy `cert.pem` to `cert.pem.previous`, replace it
+with the candidate in the same directory, and repeat the default-context HTTPS
+check. Restore `cert.pem.previous` if it fails. Never disable certificate or
+hostname checks, and do not import an arbitrary downloaded CA bundle.
+
+The original Phase 7D plan required explicit approval: first review the native-library and bootstrap
+tooling concerns above; then create any replacement venv at its final intended
+path and select it explicitly. Do not move a prepared venv: its scripts contain
+absolute interpreter paths. Keep the old `.venv` intact for rollback. Preserve
+the old frontend installation before an approved `npm ci` migration; select Node
+explicitly, verify complete audits/tests/builds again, and perform the agreed
+manual browser workflows. No migration, global switch or removal happened in 7C.
+
+Rollback before migration means stop processes using the private runtimes and
+return to the original executable paths; the old environments are still present
+(with their original vulnerabilities). Stop only the task's private GPG agent
+with `gpgconf --homedir "$runtime_root/gnupg" --kill all` before optional cleanup.
+Remove the dedicated Phase 7C directory only when no venv or process still depends
+on it. Preserve logs first. Revert repository edits using the Phase 7C-specific
+diff or saved pre-7C copies, never `git reset --hard`, which would discard Phase 7B
+and unrelated work.
+
+Linux CI uses `actions/setup-python` and `actions/setup-node`, the version files,
+and the explicit bootstrap in the workflow; it does not use this Mac prefix or
+Mac build flags. Actual GitHub runner execution and future Render deployment,
+including its native TLS libraries and proxy trust, remain separate verification
+requirements. No deployment or GitHub settings changes were performed.
+
+
+### Phase 7D local development
+
+The approved migration creates `.venv-phase7d/` directly at its permanent path,
+using the existing private Python 3.11.18 and OpenSSL 3.5.10. Its application
+packages match the Phase 7C inventory, including pip 26.3; setuptools is absent.
+Frontend dependencies are installed from the unchanged lockfile with private
+Node.js 24.23.0 and npm 11.21.3. The original `.venv` remains unchanged.
+Both `.venv-phase7d/` and `.phase7d-backup/` are ignored by Git.
+
+Migration commands, inventories, audit reports, test output and integrity evidence
+are retained under `.phase7d-backup/`. Its `install.sh` records the actual install
+commands and is intentionally not rerunnable over an existing environment.
+`node_modules/` and `dist/` inside that backup are the original frontend copies;
+their contents were verified before replacement installation. Do not overwrite or
+remove them while rollback is required. Do not relocate the new virtual environment:
+its launchers contain absolute paths.
+
+Start the backend in one terminal:
+
+```bash
+cd /Users/ashurastogi/Desktop/Cloud_Security
+.venv-phase7d/bin/python -B -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers --no-access-log --no-server-header --log-config logging_config.json
+```
+
+Start the frontend in a second terminal:
+
+```bash
+cd /Users/ashurastogi/Desktop/Cloud_Security
+env -u VITE_API_BASE_URL PATH="$HOME/.local/share/cloud-security-phase7c/nvm/versions/node/v24.23.0/bin:$PATH" npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+Open `http://127.0.0.1:5173`. Development uses the Vite `/api` proxy to port 8000.
+Health is at `http://127.0.0.1:8000/api/health`. These commands need no shell startup,
+Homebrew or global runtime changes. Keep one backend worker. Unknown-client and
+endpoint quotas remain enforced; wait at least 30 seconds between PDF requests.
+
+Migration verification commands (run from the project root):
+
+```bash
+.venv-phase7d/bin/python -B -m pip check
+.venv-phase7d/bin/python -B -m unittest discover -s tests -v
+env PATH="$HOME/.local/share/cloud-security-phase7c/nvm/versions/node/v24.23.0/bin:$PATH" node --test frontend/tests/security-policy.test.mjs
+env PATH="$HOME/.local/share/cloud-security-phase7c/nvm/versions/node/v24.23.0/bin:$PATH" VITE_API_BASE_URL=https://backend.example.test npm --prefix frontend run build
+```
+
+The HTTPS origin above is a build-validation placeholder, not a running backend.
+Use the development command for local browser checks. A deployable build requires
+its actual approved HTTPS backend origin.
+
+Phase 7D is complete within its approved local migration scope. On 2026-12-03,
+the project owner confirmed that all seven manual browser verification categories
+passed. This records owner-performed verification, not automated browser testing;
+the confirmation did not include separate category logs or screenshots.
+
+Previously completed automated migration verification remains the supporting
+evidence: 166 backend tests and 15 frontend security tests passed with no failures,
+errors or skips; TypeScript checking and the production build passed. Complete
+Python audits covered all 28 application and 29 auditor packages with zero findings,
+and the complete npm audit reported zero vulnerabilities. The application inventory
+matched Phase 7C, with pip 26.3 and setuptools absent. Integrity checks confirmed
+preservation of the original environments, rollback backups, private runtimes,
+application source, tests, dependency manifests, lockfile, CI and global settings.
+No tests, audits or installations were repeated for this documentation-only closure.
+The existing Starlette/httpx deprecation, Vite bundle-size and npm install-script
+notices remain documented in the saved migration logs.
+
+The native-library and bootstrap-tooling limitations documented in Phase 7C remain.
+Package audit success does not establish that native libraries or runtimes are free
+of vulnerabilities. The original rollback environment retains its original risks.
+No runtime rebuilds, Homebrew upgrades, global switches or deployment are part of
+this migration; production client-IP trust and actual CI runner verification remain
+separate work.
+
+#### Phase 7D rollback
+
+Stop only the backend/frontend processes started in the terminals above with
+Ctrl-C. Keep all verification records and the replacement environment. To restore
+the frontend, run each command only if the preceding command succeeds:
+
+```bash
+cd /Users/ashurastogi/Desktop/Cloud_Security
+test ! -e .phase7d-backup/node_modules-phase7d && mv frontend/node_modules .phase7d-backup/node_modules-phase7d
+test ! -e frontend/node_modules && mv .phase7d-backup/node_modules frontend/node_modules
+test ! -e .phase7d-backup/dist-phase7d && mv frontend/dist .phase7d-backup/dist-phase7d
+test ! -e frontend/dist && mv .phase7d-backup/dist frontend/dist
+```
+
+Use `.venv/bin/python` in place of `.venv-phase7d/bin/python` to run the preserved
+backend. The frontend can still use the explicitly selected private Node command;
+no global Node selection was changed. If a destination already exists, stop and
+inspect it instead of overwriting it. For an interrupted install with a missing
+replacement directory, skip only its move after confirming it is absent. Restore
+the corresponding original backup into the empty destination.
+
+For documentation rollback, compare `README.md` and `.gitignore` against their
+saved pre-migration copies in `.phase7d-backup/before/` and reverse only Phase 7D
+changes. Keep the ignore entries while the replacement and backup directories
+remain. Never reset the working tree: it contains earlier uncommitted work.
