@@ -753,6 +753,98 @@ establish Linux runner compatibility or actual GitHub event execution.
 
 ### Dependency updates and manual GitHub settings
 
+#### Hosted CI verification — user-confirmed
+
+The project owner confirmed successful GitHub Actions execution for commit
+`8a879f2`, workflow run **#2**: overall duration **39 seconds**, backend job
+**passed in 37 seconds**, frontend job **passed in 24 seconds**. The owner manually
+inspected the backend tests, frontend security tests, Python audits and npm audit
+logs and confirmed that all passed, with zero known vulnerabilities reported.
+This is user-confirmed hosted CI evidence; the assistant did not independently
+retrieve the run logs or repeat the checks. Package audit results do not resolve
+the separately documented native-library limitations.
+
+#### Phase 7E settings evidence and protected-branch verification
+
+Evidence: owner-supplied GitHub settings screenshots and a read-only API report
+collected at `2026-12-03T12:01:46.589518+00:00` (17:31:46 IST). The assistant reviewed
+these results; it did not independently authenticate to GitHub. The repository is
+public, its default branch is `main`, and no paid feature was enabled by this work.
+
+| Control | Verified configuration |
+| --- | --- |
+| Dependency graph | On in the supplied screenshot |
+| Dependabot alerts | Enabled; API returned HTTP 204 |
+| Dependabot security updates | Enabled and not paused |
+| Secret scanning / push protection | Both enabled |
+| Actions policy | Selected actions: owner actions and GitHub-created actions allowed; Marketplace verified creators disabled; additional patterns empty |
+| Action pins | Full-length commit SHA required |
+| Workflow token | Default read-only; workflow PR creation/approval disabled |
+| Fork workflow approval | Required for all external contributors |
+| Ruleset | `Protect main`, ID `28641002`, active; complete API listing returned this one ruleset |
+| Branch target | Default branch (`main` at collection time), no exclusions |
+| Required checks | `backend` and `frontend`, both bound to integration ID `15368`; branch must be up to date |
+| Pull requests | Required; zero approving reviews; all review threads must be resolved |
+| Review details | No code-owner, last-push or additional named-reviewer requirement; stale-review dismissal disabled |
+| Branch integrity | Deletion and force pushes blocked; check enforcement also applies on target-branch creation |
+| Bypass | Empty list explicitly returned by the API and shown in the screenshot |
+| Merge methods | Ruleset allows merge, squash and rebase; repository-level availability still governs the actual PR UI |
+
+The extra-approval flag for unattributed changes is enabled. GitHub documents this
+as an additional approval for Copilot PRs without a human collaborator when a
+nonzero approval count is required; this ruleset's count is zero. See the
+[ruleset API reference](https://docs.github.com/en/rest/repos/rules).
+
+The supplied Branches settings screenshot shows no classic branch protection
+rules configured. The API's HTTP 404 for classic `main` protection is consistent
+with that screenshot, but alone does not prove the absence of all classic rules.
+
+Remaining evidence limits:
+
+- Hosted run #2 preceded verification of these restrictions. A real documentation
+  PR must still demonstrate both required jobs passing and the normal merge path
+  without bypass. Verify the check publisher against integration ID `15368` in
+  that PR; the supplied report contains the ID, not the app's display name.
+- A same-repository PR does not exercise the external-fork approval policy.
+- One Dependabot auto-triage rule is enabled in the screenshot, but its criteria
+  and dismissal behaviour were not supplied. Dependency coverage of constraints
+  and development-tool requirements still needs real Dependabot evidence.
+- Secret scanning non-provider patterns and validity checks are disabled. CodeQL,
+  automatic dependency submission and malware alerts are not enabled in the
+  screenshots; none was added to the approved minimal configuration. These
+  settings and package audits do not establish absence of all vulnerabilities.
+- Last owner-reported Dependabot branch statuses: Vite 8.4.0 had 1/2 successful
+  checks; Cytoscape 3.35.0 had 2/2. Their security-update classification is
+  unconfirmed. The supplied PR-list screenshot shows no matching open PRs and
+  does not refresh those branch statuses. No update code was investigated and
+  neither branch was modified, merged or deleted.
+
+Phase 7E remains incomplete until the documentation PR and its resulting `main`
+run are verified. Record the PR URL, tested commit, CI run URLs and conclusions;
+do not substitute an earlier successful run for checks on the latest PR revision.
+
+#### Normal development and emergency recovery
+
+Work on a separate branch, review the diff, and commit only intended files.
+For this first PR, use `docs/phase7e-verification` and stage only `README.md`, never
+`git add .`. Push that branch and open a PR targeting `main` only after approval.
+A branch keeps proposed edits separate; a commit saves them; a PR requests their
+review and CI checks before they enter `main`. Check the PR's Files changed tab,
+wait for both required jobs to succeed, resolve review threads, and refresh the
+branch if `main` advances. Recheck CI after any new commit. Merge only with explicit
+owner approval and without bypass, then verify the resulting `main` workflow run.
+
+If merging is blocked, first identify the exact pending check, unresolved thread,
+out-of-date branch or rule. Fix failures through the PR; do not disable protection
+to make a failed build merge. There is no preconfigured emergency bypass. If a
+confirmed ruleset or Actions-policy mistake blocks legitimate work, an authorized
+administrator must separately approve and record a narrowly scoped settings
+correction, retain the prior values, and verify enforcement afterwards. If any
+temporary relaxation is explicitly authorized, restore it immediately after
+recovery and record why it was needed. Do not add a bypass, force-push, or delete
+`main` as part of routine recovery. Undo an incorrect merged documentation change
+with a reviewed revert PR. Preserve local runtime environments and rollback backups.
+
 Dependabot checks pip at `/`, npm at `/frontend`, and GitHub Actions at `/` weekly
 on Monday at 09:00 Asia/Kolkata, with at most two open version-update PRs per
 ecosystem. There is no grouping or automatic merging. Security-update PRs have
@@ -766,21 +858,10 @@ handling of `-c constraints.txt` and the development-tool file must be verified
 through real update PRs; configuration alone does not prove complete coverage.
 Runtime pins and embedded packaging-tool bootstrap versions need explicit review.
 
-The owner must verify these settings; local implementation cannot enable them:
-
-1. **Required for CI:** Settings → Actions → General: enable Actions and allow
-   `actions/checkout`, `actions/setup-python` and `actions/setup-node`. Set default
-   workflow permissions to read-only contents/packages and leave workflow PR
-   creation/approval disabled. No repository secrets are needed.
-2. **Required for dependency monitoring:** Settings → Security / Advanced Security:
-   verify dependency graph, Dependabot alerts and Dependabot security updates.
-3. **Recommended:** enable free public-repository secret scanning and push
-   protection; require approval for external contributors' workflow runs; require
-   full SHA action pins where the setting is available.
-4. **Recommended after actual CI runs:** Settings → Rules → Rulesets: protect
-   `main` with the observed `backend` and `frontend` checks. A single maintainer
-   should not require another approving reviewer or code-owner approval. Configure
-   an administrator emergency bypass and verify the merge path before enforcement.
+The settings above were configured manually by the owner. Local workflow files
+alone do not enable repository security settings. No repository secrets are needed
+for this CI workflow. Keep the existing empty bypass list and recheck settings
+after any approved policy change.
 
 The root ignore rules cover `.env` and `.env.*` at every repository depth while
 allowing deliberately public `.env.example` templates. Templates and `VITE_*`
@@ -829,7 +910,7 @@ References: [Python 3.11.18](https://www.python.org/downloads/release/python-311
 [Node 24.22.3 security release](https://nodejs.org/en/blog/release/v24.22.3),
 [Node 24.23.0](https://nodejs.org/en/blog/release/v24.23.0).
 
-Still pending: clean Linux CI execution, real push/PR and Dependabot behavior,
+At the Phase 7B checkpoint, still pending: clean Linux CI execution, real push/PR and Dependabot behavior,
 manual GitHub settings, existing-environment migration, native-library advisory
 follow-up, production browser CORS,
 application functionality under production CSP, Render proxy/client-IP trust,
@@ -1043,9 +1124,10 @@ and unrelated work.
 
 Linux CI uses `actions/setup-python` and `actions/setup-node`, the version files,
 and the explicit bootstrap in the workflow; it does not use this Mac prefix or
-Mac build flags. Actual GitHub runner execution and future Render deployment,
-including its native TLS libraries and proxy trust, remain separate verification
-requirements. No deployment or GitHub settings changes were performed.
+Mac build flags. GitHub runner execution was subsequently confirmed by the owner
+in the hosted CI record above. Future Render deployment, including its native TLS
+libraries and proxy trust, remains a separate verification requirement.
+No deployment or GitHub settings changes were performed.
 
 
 ### Phase 7D local development
@@ -1118,8 +1200,8 @@ The native-library and bootstrap-tooling limitations documented in Phase 7C rema
 Package audit success does not establish that native libraries or runtimes are free
 of vulnerabilities. The original rollback environment retains its original risks.
 No runtime rebuilds, Homebrew upgrades, global switches or deployment are part of
-this migration; production client-IP trust and actual CI runner verification remain
-separate work.
+this migration; production client-IP trust remains separate work. Hosted CI was
+subsequently confirmed by the owner in the record above.
 
 #### Phase 7D rollback
 
