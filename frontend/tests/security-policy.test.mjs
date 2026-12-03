@@ -1,4 +1,4 @@
-import { after, before, test, mock } from 'node:test'
+import { after, before, describe, test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url'
 import { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { Duplex } from 'node:stream'
 import { once } from 'node:events'
+import { spawnSync } from 'node:child_process'
 import { build, loadConfigFromFile, preview } from 'vite'
 import { CYTOSCAPE_STYLE, CYTOSCAPE_STYLE_HASH, cacheControl, securityHeaders } from '../security-policy.ts'
 import { parseApiBaseUrl } from '../src/api.ts'
+import { deploymentRoutes, verifyDeploymentConfig } from '../scripts/verify-deployment-config.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const configFile = resolve(root, 'vite.config.ts')
@@ -202,4 +204,143 @@ test('rebuilding with a second valid origin replaces policy and runtime together
   assert.ok(!js.includes(JSON.stringify(originA)))
   await checkPreviewManifest()
   await alteredManifest(() => JSON.stringify(manifestA), () => assert.rejects(checkPreviewManifest, /inconsistent/))
+})
+
+describe('deployment configuration', () => {
+  // Syntax-valid test fixture only: this is not an assigned service or a network target.
+  const deploymentOrigin = 'https://phase8-test-fixture.onrender.com'
+  let deploymentConfig, deploymentDirectory, deploymentManifest
+  before(async () => {
+    deploymentConfig = JSON.parse(await readFile(resolve(root, 'vercel.json'), 'utf8'))
+    deploymentConfig.routes = deploymentRoutes(deploymentOrigin)
+    deploymentDirectory = resolve(temp, 'deployment')
+    const saved = process.env.VITE_API_BASE_URL
+    try {
+      process.env.VITE_API_BASE_URL = deploymentOrigin
+      await build({ root, configFile, logLevel: 'silent', build: { outDir: deploymentDirectory, emptyOutDir: true } })
+      deploymentManifest = JSON.parse(await readFile(resolve(deploymentDirectory, 'security-headers.json'), 'utf8'))
+    } finally {
+      if (saved === undefined) delete process.env.VITE_API_BASE_URL
+      else process.env.VITE_API_BASE_URL = saved
+    }
+  })
+
+  test('deployment config requires both gates and is deliberately blocked before origin binding', async () => {
+    const current = JSON.parse(await readFile(resolve(root, 'vercel.json'), 'utf8'))
+    assert.equal(current.buildCommand, 'node scripts/verify-deployment-config.mjs --preflight && npm run build && node scripts/verify-deployment-config.mjs --postbuild')
+    assert.deepEqual(current.git, { deploymentEnabled: false })
+    assert.deepEqual(current.routes, deploymentRoutes("'none'"))
+    assert.throws(() => verifyDeploymentConfig(current, deploymentOrigin, '--preflight'))
+    const result = spawnSync(process.execPath, [resolve(root, 'scripts/verify-deployment-config.mjs'), '--preflight'], {
+      encoding: 'utf8', env: { ...process.env, VITE_API_BASE_URL: deploymentOrigin },
+    })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Deployment blocked/)
+  })
+
+  test('deployment gates accept matching configuration and a real Vite build', () => {
+    assert.equal(verifyDeploymentConfig(deploymentConfig, deploymentOrigin + '/', '--preflight'), deploymentOrigin)
+    assert.equal(verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--postbuild', deploymentDirectory), deploymentOrigin)
+  })
+
+  test('deployment rejects missing, placeholder, insecure and non-provider origins', () => {
+    for (const origin of [undefined, '', originA, 'http://phase8-test-fixture.onrender.com', 'https://evil.example', deploymentOrigin + '/api', deploymentOrigin + '?x=1', 'https://user:secret@phase8-test-fixture.onrender.com', 'https://onrender.com.evil.test']) {
+      assert.throws(() => verifyDeploymentConfig(deploymentConfig, origin, '--preflight'), String(origin))
+    }
+    assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--skip'))
+  })
+
+  test('deployment rejects changes to gates, automatic deployment, headers and routing', () => {
+    for (const change of [
+      c => { c.buildCommand = 'npm run build' },
+      c => { c.installCommand = 'npm install' },
+      c => { c.outputDirectory = 'other' },
+      c => { c.git.deploymentEnabled = true },
+      c => { c.routes[0].headers['Content-Security-Policy'] += "; connect-src *" },
+      c => { delete c.routes[0].headers['X-Content-Type-Options'] },
+      c => { c.routes[0].headers['X-Frame-Options'] = 'SAMEORIGIN' },
+      c => { c.routes[0].headers['X-Frame-Options-Extra'] = 'DENY' },
+      c => { c.routes[1].src = '^/.*$' },
+      c => { c.routes.splice(2, 1) },
+      c => { c.routes[3].status = 200 },
+      c => { c.routes[3].headers['Cache-Control'] = 'public, max-age=31536000, immutable' },
+      c => { c.routes[4].dest = 'https://evil.example' },
+      c => { c.rewrites = [{ source: '/(.*)', destination: '/index.html' }] },
+    ]) {
+      const altered = structuredClone(deploymentConfig)
+      change(altered)
+      assert.throws(() => verifyDeploymentConfig(altered, deploymentOrigin, '--preflight'))
+    }
+  })
+
+  test('deployment rejects malformed, missing or inconsistent manifests', async () => {
+    const path = resolve(deploymentDirectory, 'security-headers.json')
+    const original = await readFile(path)
+    try {
+      await rm(path)
+      assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--postbuild', deploymentDirectory))
+      await writeFile(path, '{broken')
+      assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--postbuild', deploymentDirectory))
+      for (const change of [
+        m => { m.apiOrigin = originA }, m => { m.version = 2 },
+        m => { m.buildId = '0'.repeat(64) }, m => { m.extra = true },
+        m => { m.headers['Content-Security-Policy'] += "; script-src *" },
+        m => { delete m.headers['Permissions-Policy'] },
+        m => { m.files['../outside.js'] = 'a'.repeat(64) },
+        m => { delete m.files['index.html'] },
+      ]) {
+        const altered = structuredClone(deploymentManifest)
+        change(altered)
+        await writeFile(path, JSON.stringify(altered))
+        assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--postbuild', deploymentDirectory))
+      }
+    } finally { await writeFile(path, original) }
+  })
+
+  test('deployment rejects missing, changed and unmanifested assets', async () => {
+    const asset = Object.keys(deploymentManifest.files).find(name => name.endsWith('.js'))
+    const path = resolve(deploymentDirectory, asset), original = await readFile(path)
+    const extra = resolve(deploymentDirectory, 'unexpected.txt')
+    try {
+      await rm(path)
+      assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--postbuild', deploymentDirectory))
+      await writeFile(path, 'changed')
+      assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--postbuild', deploymentDirectory))
+      await writeFile(path, original)
+      await writeFile(extra, 'unexpected')
+      assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--postbuild', deploymentDirectory))
+    } finally { await writeFile(path, original); await rm(extra, { force: true }) }
+  })
+
+  test('configured route order serves assets, rejects missing files and limits SPA fallback', () => {
+    // Evaluate the documented ordered rules and filesystem stop. This is a local
+    // semantic check, not a claim to have exercised Vercel's CDN implementation.
+    const asset = Object.keys(deploymentManifest.files).find(name => name.endsWith('.js'))
+    const existing = new Set(['/', ...Object.keys(deploymentManifest.files).map(name => '/' + name), '/security-headers.json'])
+    for (const [path, expectedStatus, expectedDestination, cache] of [
+      ['/', 200, '/', 'no-cache'], ['/index.html', 200, '/index.html', 'no-cache'],
+      ['/' + asset, 200, '/' + asset, 'public, max-age=31536000, immutable'],
+      ['/security-headers.json', 200, '/security-headers.json', 'no-cache'],
+      ['/nested/page', 200, '/index.html', 'no-cache'],
+      ['/assets/missing-12345678.js', 404, undefined, 'no-cache'],
+      ['/assets/missing.css', 404, undefined, 'no-cache'],
+      ['/assets/missing', 404, undefined, 'no-cache'],
+      ['/missing.json', 404, undefined, 'no-cache'],
+      ['/api/scan', 404, undefined, 'no-cache'],
+      ['/assets%2Fmissing.js', 404, undefined, 'no-cache'],
+    ]) {
+      const headers = {}; let status, destination
+      for (const route of deploymentConfig.routes) {
+        if (route.handle === 'filesystem') {
+          if (existing.has(path)) { status = 200; destination = path; break }
+        } else if (new RegExp(route.src).test(path)) {
+          Object.assign(headers, route.headers)
+          if (!route.continue) { status = route.status ?? 200; destination = route.dest; break }
+        }
+      }
+      assert.equal(status, expectedStatus, path)
+      assert.equal(destination, expectedDestination, path)
+      assert.deepEqual(headers, { ...securityHeaders(deploymentOrigin), 'Cache-Control': cache }, path)
+    }
+  })
 })

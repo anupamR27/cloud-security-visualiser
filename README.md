@@ -438,15 +438,171 @@ Manual acceptance has three distinct stages:
    API, verify CORS and request-ID visibility, asset caching, provider error pages,
    and final headers on deployed responses. Retain the outstanding Phase 4/5 checks.
 
-No Vercel configuration is created in Phase 6. During Phase 8, establish the real
-backend origin and approved Vercel project root, then transfer the reviewed policy
-into literal frontend/vercel.json header rules before deployment configuration is
-processed. Static JSON does not substitute VITE_API_BASE_URL automatically. Require
+No Vercel configuration was created in Phase 6. Phase 8 adds the configuration
+described below, deliberately blocked until the real backend origin is confirmed.
+Transfer the reviewed policy into literal frontend/vercel.json header rules before
+deployment configuration is processed. Static JSON does not substitute
+VITE_API_BASE_URL automatically. Require
 an exact comparison of all five header values with the build manifest before every
 deployment, plus the resource-specific cache rules and matching runtime origin.
 Do not generate the active vercel.json late in the application build and assume it
 will be reread. No account, GitHub integration, deployment or paid feature is needed
 for this phase. Hosting HSTS/TLS behavior remains a deployment verification item.
+
+### Phase 8 deployment configuration — blocked pending real origins
+
+These files prepare a public MVP on Render Free and Vercel Hobby; they do not
+create accounts, connect GitHub, provision resources or deploy anything. Phase 9
+requires separate approval, including any initial build triggered by creation.
+The application, dependency pins and GitHub workflow are unchanged.
+
+#### Budget and provider controls
+
+The absolute budget is **₹0**: no payment methods, trials, paid plans, purchased
+domains, add-ons, databases, disks or extra instances. Confirm Hobby eligibility
+for personal/non-commercial use and that neither account has a payment method
+before provisioning. Stop if a provider requires payment details. Free quotas can
+suspend service or builds; cold starts and ephemeral storage remain limitations.
+
+`render.yaml` explicitly selects `plan: free`, Python, `main`, and
+`autoDeployTrigger: "off"`. Root `previews.generation: "off"` disables Blueprint
+preview environments. Service `previews: {}` deliberately omits `generation`:
+Render documents omission as disabling service PR previews (service-level `off`
+is not a supported generation value). Do not enable either preview mechanism.
+Free compute is a single instance; there is no autoscaling configuration.
+
+**Blueprint Auto Sync is a separate dashboard setting.** Set the Blueprint's
+Settings → Auto Sync to **No** and verify it before subsequent repository pushes.
+The service's auto-deploy switch does not disable Blueprint synchronization.
+Do not invent an `autoSync` YAML field. Manual sync can change resources and deploy
+them, so it also needs explicit approval. Creation/initial approval can deploy
+even when subsequent automatic deploys are disabled.
+
+Vercel uses project root `frontend`, `dist` output, and
+`git.deploymentEnabled: false` for all branches, including Dependabot and PR
+branches. This disables automatic Git deployments, not an explicitly requested
+initial import/deployment. Do not add deploy hooks or prebuilt-artifact uploads
+that bypass the approved build checks. No provider connection is made in Phase 8.
+
+#### Runtime and backend configuration
+
+Render selects Python **3.11.18** explicitly. Its build creates `.venv-render`,
+upgrades that environment's pip to **26.3**, removes setuptools, installs only
+wheels from official PyPI using the existing requirements/constraints, then runs
+`pip check`. Both startup validation and Uvicorn use `.venv-render/bin/python`.
+The environment is provider-local; do not run this build command over local
+development environments. No audit tooling is installed into the service.
+
+Startup requires Render's `PORT` and a single valid HTTPS `.vercel.app` CORS
+origin. Missing/invalid configuration blocks startup. Uvicorn binds `0.0.0.0`
+with **one worker**, proxy headers disabled, access logs/server header disabled,
+and the existing logging configuration. Health checks use `/api/health`.
+The existing unknown-client bucket, service limits, 512 KiB body limit, model
+validation and PDF guard remain unchanged. Client-IP trust remains false until
+the actual Render proxy chain is verified in Phase 9.
+
+Select **Node 24.x** in Vercel's project settings; the verifier rejects other
+majors. Vercel controls minor/patch updates, so this does not promise the local
+24.23.0 build. Record actual Node/npm versions in provider build evidence. Likewise,
+Render's Linux Python and linked OpenSSL/native libraries are not the private Mac
+installation. Provider runtime compatibility, pip inventory/setuptools absence,
+TLS linkage and known native-library limitations need Phase 9 evidence. Do not
+silently change dependency pins or install a new runtime to mask a failure.
+
+#### Mandatory frontend deployment checks
+
+`frontend/vercel.json` installs with `npm ci --no-audit --no-fund` and runs exactly:
+
+```bash
+node scripts/verify-deployment-config.mjs --preflight && npm run build && node scripts/verify-deployment-config.mjs --postbuild
+```
+
+The preflight checks the complete approved configuration, command chain, routing,
+headers, disabled Git deployments and normalized HTTPS `.onrender.com` API origin.
+It does not prove that a syntactically valid domain is assigned to this project:
+the owner must confirm that in the provider dashboard. The normal build runs
+TypeScript and Vite. Postbuild compares all five security headers and the origin
+against `dist/security-headers.json`, verifies asset hashes/build identity, checks
+the runtime bundle includes that origin, and rejects missing, extra or symlinked
+output files. Any error exits nonzero. Nothing rewrites or repairs `vercel.json`.
+
+`deploymentRoutes(origin)` returns the fixed ordered route policy;
+`verifyDeploymentConfig(config, apiBaseUrl, mode, directory)` validates a parsed
+config and, for `--postbuild`, that directory's build, returning the normalized
+origin or throwing. The CLI reads the real config/environment, invokes that
+function and returns failure on errors. Tests use temporary fixtures only.
+
+The global route applies the five security headers and `no-cache`. Hashed JS/CSS
+assets get immutable caching, then the filesystem phase serves existing files.
+Unmatched `/assets`, `/api`, dotted and percent-encoded paths return 404 with
+`no-cache`; only remaining extensionless SPA paths fall back to `/index.html`.
+Missing assets therefore cannot receive successful HTML with immutable caching.
+Vercel still supports but deprecates the `filesystem` route handle. It is used
+here to distinguish existing hashed assets from missing ones before fallback.
+Do not replace this ordered policy with a blanket SPA rewrite. Provider-generated
+errors and actual CDN header/cache behaviour still require live Phase 9 checks.
+
+GitHub CI keeps its unchanged `npm run build` and `https://backend.example.test`
+placeholder. Deployment preflight rejects that placeholder. The existing CI-run
+security test file now checks the mandatory command and verifier failure cases;
+there is no CI environment flag that skips deployment verification. An authorized
+administrator can still change the provider configuration, so confirm the actual
+build log executes both gates before accepting a deployment.
+
+#### Safe Phase 9 order and rollback
+
+1. Obtain separate approval for provider access, free-resource creation and any
+   initial deployment attempts. Confirm eligibility, no payment methods, selected
+   Free/Hobby plans and the approved repository/commit first.
+2. Obtain the actual assigned Render and Vercel domains from their dashboards.
+   A desired service name is not evidence of its assigned hostname. If the UI
+   combines creation with deployment, explain that action and obtain approval
+   before proceeding. An unconfigured initial build may intentionally fail.
+   If domains cannot yet be established, stop; do not guess them to unblock it.
+3. Supply only the confirmed Vercel origin as `CORS_ALLOWED_ORIGINS` (a `sync: false`
+   input in the Blueprint). Replace only `connect-src 'none'` in the literal
+   Vercel CSP with the confirmed Render HTTPS origin and set `VITE_API_BASE_URL`
+   to the same origin in the Vercel production environment. No wildcards or
+   automatic preview-origin allowances. Configuration changes go through a PR.
+4. Confirm both Render auto-deploy and Blueprint Auto Sync are off, Vercel Git
+   deployments are disabled, and the exact build command is effective. Review
+   and manually deploy an approved revision only after CI passes. Do not upload
+   the GitHub CI placeholder build as a production artifact.
+5. Verify real HTTPS health, CORS, CSP, headers, missing-asset 404s/caching, frontend
+   workflows/PDFs, provider runtime inventory and cold starts. Client-IP trust
+   remains unverified unless direct deployment evidence establishes it.
+
+The checked-in CSP intentionally has `connect-src 'none'`; production preflight
+must fail until step 3. Origin binding is a remaining deployment blocker, not a
+passing deployment test. No production URL is committed or inferred in Phase 8.
+If a deployment fails, keep automatic deployments off and retain logs/configuration
+evidence. Restore a previously approved deployment only after checking that its
+origins and policies still match, or suspend the service until a reviewed fix is
+ready. Never weaken CSP/CORS, bypass CI or upgrade to a paid plan as recovery.
+
+Configuration verification uses the current official
+[Render schema](https://render.com/schema/render.yaml.json) and
+[Vercel schema](https://openapi.vercel.sh/vercel.json), plus semantic checks against
+the [Render Blueprint specification](https://render.com/docs/blueprint-spec),
+[Auto Sync documentation](https://render.com/docs/infrastructure-as-code#disabling-automatic-sync)
+and [Vercel routing specification](https://vercel.com/docs/project-configuration/vercel-json).
+Schema validation alone does not establish account eligibility or deployed routing.
+Local Phase 8 verification passed 22 frontend tests (15 existing and seven new),
+with zero failures or skips, and TypeScript plus the production build retained
+the GitHub CI placeholder origin. Both official schemas accepted the configuration
+and rejected invalid-value negative controls. Render shell syntax, six startup
+origin cases and the missing-origin build guard passed without running an install
+or server. Routing checks model the documented route order; they do not execute
+Vercel's CDN. Existing bundle-size warnings remain; an additional out-of-project
+output warning came from building into temporary storage to preserve local `dist`.
+No provider CLI, additional dependency or account is needed for local checks:
+
+```bash
+env PATH="$HOME/.local/share/cloud-security-phase7c/nvm/versions/node/v24.23.0/bin:$PATH" node --test frontend/tests/security-policy.test.mjs
+env PATH="$HOME/.local/share/cloud-security-phase7c/nvm/versions/node/v24.23.0/bin:$PATH" VITE_API_BASE_URL=https://backend.example.test npm --prefix frontend run build
+# Expected failure until real origins are bound (run from repository root):
+env -u VITE_API_BASE_URL PATH="$HOME/.local/share/cloud-security-phase7c/nvm/versions/node/v24.23.0/bin:$PATH" node frontend/scripts/verify-deployment-config.mjs --preflight
+```
 
 Automated tests exercise the actual Vite preview middleware with real HTTP request
 and response objects but substitute the TCP listener. They are not live-server or

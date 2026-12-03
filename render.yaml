@@ -1,0 +1,44 @@
+# Provisioning requires separate approval. A Blueprint's Auto Sync must also be
+# set to No in its Settings page; autoDeployTrigger controls a different feature.
+previews:
+  generation: "off"
+services:
+  - type: web
+    name: cloud-security-visualiser
+    runtime: python
+    plan: free
+    branch: main
+    autoDeployTrigger: "off"
+    # Omitting service previews.generation disables service PR previews.
+    previews: {}
+    healthCheckPath: /api/health
+    buildCommand: >-
+      set -eu;
+      : "${CORS_ALLOWED_ORIGINS:?Confirm the assigned Vercel origin before provisioning}";
+      unset PIP_EXTRA_INDEX_URL PIP_TRUSTED_HOST PYTHONHOME PYTHONPATH;
+      python -m venv .venv-render;
+      .venv-render/bin/python -m pip install --only-binary=:all: pip==26.3;
+      .venv-render/bin/python -m pip uninstall --yes setuptools;
+      .venv-render/bin/python -m pip install --only-binary=:all: -r requirements.txt;
+      .venv-render/bin/python -m pip check
+    startCommand: >-
+      set -eu;
+      : "${PORT:?Render must supply PORT}";
+      .venv-render/bin/python -B -c 'import os; from main import parse_cors_origins; origins = parse_cors_origins(os.environ.get("CORS_ALLOWED_ORIGINS", "")); assert len(origins) == 1 and origins[0].endswith(".vercel.app"), "Set the single confirmed HTTPS Vercel origin"';
+      exec .venv-render/bin/python -B -m uvicorn main:app --host 0.0.0.0 --port "$PORT" --workers 1 --no-proxy-headers --no-access-log --no-server-header --log-config logging_config.json
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.18"
+      - key: PYTHONDONTWRITEBYTECODE
+        value: "1"
+      - key: PIP_CONFIG_FILE
+        value: /dev/null
+      - key: PIP_INDEX_URL
+        value: https://pypi.org/simple
+      - key: PIP_DISABLE_PIP_VERSION_CHECK
+        value: "1"
+      - key: PIP_NO_CACHE_DIR
+        value: "1"
+      # No guessed URL; supply the actual approved origin in Phase 9.
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
