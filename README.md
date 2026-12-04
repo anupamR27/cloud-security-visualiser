@@ -439,7 +439,7 @@ Manual acceptance has three distinct stages:
    and final headers on deployed responses. Retain the outstanding Phase 4/5 checks.
 
 No Vercel configuration was created in Phase 6. Phase 8 adds the configuration
-described below, deliberately blocked until the real backend origin is confirmed.
+described below; Phase 9D binds the backend origin confirmed by the owner.
 Transfer the reviewed policy into literal frontend/vercel.json header rules before
 deployment configuration is processed. Static JSON does not substitute
 VITE_API_BASE_URL automatically. Require
@@ -449,7 +449,7 @@ Do not generate the active vercel.json late in the application build and assume 
 will be reread. No account, GitHub integration, deployment or paid feature is needed
 for this phase. Hosting HSTS/TLS behavior remains a deployment verification item.
 
-### Phase 8 deployment configuration — blocked pending real origins
+### Phase 8 deployment configuration — origins bound in Phase 9D
 
 These files prepare a public MVP on Render Free and Vercel Hobby; they do not
 create accounts, connect GitHub, provision resources or deploy anything. Phase 9
@@ -560,8 +560,8 @@ build log executes both gates before accepting a deployment.
    before proceeding. An unconfigured initial build may intentionally fail.
    If domains cannot yet be established, stop; do not guess them to unblock it.
 3. Supply only the confirmed Vercel origin as `CORS_ALLOWED_ORIGINS` (a `sync: false`
-   input in the Blueprint). Replace only `connect-src 'none'` in the literal
-   Vercel CSP with the confirmed Render HTTPS origin and set `VITE_API_BASE_URL`
+   input in the Blueprint). Phase 9D binds the literal Vercel CSP to the confirmed
+   Render HTTPS origin. Set `VITE_API_BASE_URL`
    to the same origin in the Vercel production environment. No wildcards or
    automatic preview-origin allowances. Configuration changes go through a PR.
 4. Confirm both Render auto-deploy and Blueprint Auto Sync are off, Vercel Git
@@ -572,9 +572,9 @@ build log executes both gates before accepting a deployment.
    workflows/PDFs, provider runtime inventory and cold starts. Client-IP trust
    remains unverified unless direct deployment evidence establishes it.
 
-The checked-in CSP intentionally has `connect-src 'none'`; production preflight
-must fail until step 3. Origin binding is a remaining deployment blocker, not a
-passing deployment test. No production URL is committed or inferred in Phase 8.
+Phase 8 used `connect-src 'none'` to block deployment before origin confirmation.
+Phase 9D binds the exact confirmed backend origin; missing or mismatched build
+environment values still fail preflight. No live frontend verification is implied.
 If a deployment fails, keep automatic deployments off and retain logs/configuration
 evidence. Restore a previously approved deployment only after checking that its
 origins and policies still match, or suspend the service until a reviewed fix is
@@ -600,9 +600,71 @@ No provider CLI, additional dependency or account is needed for local checks:
 ```bash
 env PATH="$HOME/.local/share/cloud-security-phase7c/nvm/versions/node/v24.23.0/bin:$PATH" node --test frontend/tests/security-policy.test.mjs
 env PATH="$HOME/.local/share/cloud-security-phase7c/nvm/versions/node/v24.23.0/bin:$PATH" VITE_API_BASE_URL=https://backend.example.test npm --prefix frontend run build
-# Expected failure until real origins are bound (run from repository root):
+# Expected failure when the required environment value is missing:
 env -u VITE_API_BASE_URL PATH="$HOME/.local/share/cloud-security-phase7c/nvm/versions/node/v24.23.0/bin:$PATH" node frontend/scripts/verify-deployment-config.mjs --preflight
 ```
+
+### Phase 9D production origins and hosting evidence
+
+Confirmed by the owner:
+
+- Frontend: `https://cloud-security-visualiser.vercel.app`
+- Backend: `https://cloud-security-visualiser.onrender.com`
+- Vercel Hobby project uses root `frontend` and the Vite preset. Its initial build
+  cloned `main` at `dbeecb1`, installed 70 packages, then was intentionally blocked
+  by deployment preflight. The assigned production domain showed No Deployment.
+- Render Blueprint was created from the public repository URL without granting
+  Render GitHub account access. Commit `dbeecb1` deployed in 1 minute 18 seconds;
+  Free compute, Live status, Blueprint Auto Sync No and service Auto-Deploy Off
+  were confirmed. `CORS_ALLOWED_ORIGINS` already equals the frontend origin above.
+- Neither provider has a payment method or paid subscription.
+
+These are user-confirmed hosting observations, not independently inspected logs
+or proof of live security behaviour. Phase 9D changes only the frontend origin
+binding, its regression tests and this documentation. No Render file change is
+needed. The Phase 9A explicit startup conditional remains intact. No provider
+settings or deployments are changed by this local implementation.
+
+The deployment tests now build against the confirmed backend origin and exercise
+both successful CLI preflight and rejection of missing, empty, CI-placeholder or
+other Render origins. Existing weakened-policy, routing, cache and asset-integrity
+rejections remain. Ordinary GitHub CI builds retain their placeholder origin.
+
+After separate approval, in Vercel open this project → Settings → Environment
+Variables. Add or edit `VITE_API_BASE_URL` with the exact value
+`https://cloud-security-visualiser.onrender.com` (no quotes, path or trailing slash).
+Select **Production only**, save, and decline any redeploy prompt. This public
+API origin is compiled into the browser bundle; it is not a secret. The saved
+value applies to a subsequent explicitly approved production build. Keep Git
+automatic deployments and previews disabled. See Vercel's
+[environment-variable instructions](https://vercel.com/docs/environment-variables/managing-environment-variables).
+
+Initial Vercel install warnings do not currently justify a repository change:
+
+- `Unknown env config "cache-dir"`: npm documents `cache` as its cache-location
+  setting. No repository npm configuration sets `cache-dir`; its external source
+  is not established. Installation continued. Record the provider npm version
+  and inspect the originating setting if it becomes a failure; do not suppress
+  warnings or change unrelated Python audit `--cache-dir` arguments.
+- `esbuild@0.28.2 postinstall not yet covered by allowScripts`: this version is in
+  the lockfile. Current npm policy can block an unapproved install script with a
+  warning. esbuild documents that its optional platform binary can still work
+  without the install script. The initial preflight failure prevented a hosted
+  Vite build, so hosted compatibility remains unverified. Do not approve scripts,
+  disable protections or change dependencies merely to remove the warning. If a
+  later approved build fails, inspect its exact npm version, policy and binary
+  availability and obtain approval before any required change.
+
+References: [npm configuration](https://docs.npmjs.com/using-npm/config/),
+[esbuild installation behaviour](https://esbuild.github.io/getting-started/#additional-npm-flags).
+Local Phase 9D verification passed all 22 frontend security tests (zero failures
+or skips), including the CI-placeholder build cases. The exact deployment command
+passed preflight, TypeScript checking, production build and postbuild with the
+confirmed backend origin in a temporary copy using existing dependencies. Local
+`frontend/dist` was preserved. The existing large-bundle warning remains.
+
+Actual provider routing, headers, caching, runtimes, deployment controls and
+client-IP trust remain pending live verification; keep proxy-header trust disabled.
 
 Automated tests exercise the actual Vite preview middleware with real HTTP request
 and response objects but substitute the TCP listener. They are not live-server or
