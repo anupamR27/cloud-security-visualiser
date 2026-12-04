@@ -207,12 +207,11 @@ test('rebuilding with a second valid origin replaces policy and runtime together
 })
 
 describe('deployment configuration', () => {
-  // Syntax-valid test fixture only: this is not an assigned service or a network target.
-  const deploymentOrigin = 'https://phase8-test-fixture.onrender.com'
+  // Confirmed production origin; builds and verification remain local.
+  const deploymentOrigin = 'https://cloud-security-visualiser.onrender.com'
   let deploymentConfig, deploymentDirectory, deploymentManifest
   before(async () => {
     deploymentConfig = JSON.parse(await readFile(resolve(root, 'vercel.json'), 'utf8'))
-    deploymentConfig.routes = deploymentRoutes(deploymentOrigin)
     deploymentDirectory = resolve(temp, 'deployment')
     const saved = process.env.VITE_API_BASE_URL
     try {
@@ -225,17 +224,26 @@ describe('deployment configuration', () => {
     }
   })
 
-  test('deployment config requires both gates and is deliberately blocked before origin binding', async () => {
+  test('deployment config requires both gates and the confirmed production origin', async () => {
     const current = JSON.parse(await readFile(resolve(root, 'vercel.json'), 'utf8'))
     assert.equal(current.buildCommand, 'node scripts/verify-deployment-config.mjs --preflight && npm run build && node scripts/verify-deployment-config.mjs --postbuild')
     assert.deepEqual(current.git, { deploymentEnabled: false })
-    assert.deepEqual(current.routes, deploymentRoutes("'none'"))
-    assert.throws(() => verifyDeploymentConfig(current, deploymentOrigin, '--preflight'))
+    assert.deepEqual(current.routes, deploymentRoutes(deploymentOrigin))
+    assert.equal(verifyDeploymentConfig(current, deploymentOrigin, '--preflight'), deploymentOrigin)
     const result = spawnSync(process.execPath, [resolve(root, 'scripts/verify-deployment-config.mjs'), '--preflight'], {
       encoding: 'utf8', env: { ...process.env, VITE_API_BASE_URL: deploymentOrigin },
     })
-    assert.equal(result.status, 1)
-    assert.match(result.stderr, /Deployment blocked/)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Deployment configuration verified/)
+    for (const origin of [undefined, '', originA, 'https://different-service.onrender.com']) {
+      assert.throws(() => verifyDeploymentConfig(current, origin, '--preflight'))
+      const env = { ...process.env }
+      delete env.VITE_API_BASE_URL
+      if (origin !== undefined) env.VITE_API_BASE_URL = origin
+      const rejected = spawnSync(process.execPath, [resolve(root, 'scripts/verify-deployment-config.mjs'), '--preflight'], { encoding: 'utf8', env })
+      assert.equal(rejected.status, 1)
+      assert.match(rejected.stderr, /Deployment blocked/)
+    }
   })
 
   test('deployment gates accept matching configuration and a real Vite build', () => {
@@ -244,7 +252,7 @@ describe('deployment configuration', () => {
   })
 
   test('deployment rejects missing, placeholder, insecure and non-provider origins', () => {
-    for (const origin of [undefined, '', originA, 'http://phase8-test-fixture.onrender.com', 'https://evil.example', deploymentOrigin + '/api', deploymentOrigin + '?x=1', 'https://user:secret@phase8-test-fixture.onrender.com', 'https://onrender.com.evil.test']) {
+    for (const origin of [undefined, '', originA, 'http://cloud-security-visualiser.onrender.com', 'https://evil.example', deploymentOrigin + '/api', deploymentOrigin + '?x=1', 'https://user:secret@cloud-security-visualiser.onrender.com', 'https://onrender.com.evil.test']) {
       assert.throws(() => verifyDeploymentConfig(deploymentConfig, origin, '--preflight'), String(origin))
     }
     assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--skip'))
