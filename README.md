@@ -4,6 +4,214 @@ Cloud Security Visualiser is a teaching and demonstration application for analyz
 
 The application analyzes only the submitted model. It does not connect to a cloud account or change deployed infrastructure.
 
+## Live production and project closure (Phase 9G)
+
+- **Frontend:** https://cloud-security-visualiser.vercel.app
+- **Backend:** https://cloud-security-visualiser.onrender.com
+- **Health:** https://cloud-security-visualiser.onrender.com/api/health
+
+The owner accepted Phase 9F's focused production verification and confirmed normal
+website functionality and a clean browser console. This closure record consolidates
+that evidence; it does not claim complete security, unlimited scalability or
+protection against every attack. Earlier phase records below remain historical
+evidence, not instructions to repeat installations, migrations or provisioning.
+
+### Production architecture and approved configuration
+
+The browser loads static React/Vite assets from **Vercel Hobby** and calls the
+FastAPI service directly over HTTPS on **one Render Free instance**. There is no
+database, Redis, background queue, authentication or persistent report storage.
+NetworkX analysis and ReportLab PDF creation operate on submitted models in memory.
+
+Render builds `.venv-render` and uses that same environment at startup. The
+configuration selects Python 3.11.18, pip 26.3, setuptools removal, pinned Python
+requirements/constraints and one Uvicorn worker. Proxy headers, access logs and
+Uvicorn's server header are disabled. Startup origin validation uses an explicit
+conditional error, effective even with Python optimization enabled.
+
+Vercel uses root `frontend`, the Vite preset and output `dist`. Its Production
+`VITE_API_BASE_URL` is exactly `https://cloud-security-visualiser.onrender.com`.
+Render's `CORS_ALLOWED_ORIGINS` is exactly
+`https://cloud-security-visualiser.vercel.app`. The frontend CSP permits connections
+only to that backend origin. Provider-assigned domains are confirmed; do not
+substitute preview URLs, wildcards or the GitHub CI placeholder.
+
+The approved controls keep Render service Auto-Deploy **Off**, Blueprint Auto Sync
+**No**, preview environments disabled and Vercel `git.deploymentEnabled: false`.
+Render's two dashboard controls were owner-confirmed during provisioning; their
+current dashboard state was not independently re-read during Phase 9F. The Vercel
+configuration is checked by the mandatory preflight/build/postbuild command below.
+Neither a Git merge nor CI success authorizes a deployment.
+
+The owner confirms Free/Hobby hosting, no paid subscription or payment method,
+and **₹0 expenditure**. Keep the absolute ₹0 budget: no trials, paid upgrades,
+purchased domains or add-ons. Continue to meet Hobby eligibility requirements;
+stop for review if continued operation would require payment.
+
+### Implemented protections
+
+- **Bounded input:** streamed 524,288-byte body limit; extra fields forbidden in
+  Node, Edge, Scenario and ScanRequest; ten string-length constraints; at most
+  100 nodes/500 edges; node-type and port restrictions; duplicate-ID and graph
+  reference validation. Browser file-size checking is an additional usability aid.
+- **Abuse controls:** exact rolling-minute endpoint limits of 30 scan, 10 validate,
+  10 custom scan, 5 remediate and 2 reports, plus 30-second report spacing;
+  service-wide 120/minute and unknown-client 30/minute caps. Storage is bounded to
+  1,024 identified-client records. Health is rate-exempt. Both accepted and rejected
+  CORS preflights retain aggregate accounting/body checks but skip endpoint quotas.
+- **PDF admission:** one active pipeline per process, immediate busy rejection,
+  no waiting queue, and cancellation-safe pending/running/closed ownership with
+  worker cleanup in `finally`. A running worker keeps the guard after cancellation.
+- **Browser boundary:** exact-origin CORS without credentials; strict CSP, framing,
+  MIME, referrer and permissions policies; separate static-asset cache rules.
+  Frontend requests have bounded timeouts, stale-request cancellation, duplicate
+  request prevention, curated errors and no automatic retry/polling loop.
+- **Response/log hygiene:** sanitized validation and internal-error responses,
+  generated request IDs, backend `no-store`, and bounded structured application
+  logs that omit bodies, credentials and client IPs. Provider logs are a separate
+  evidence boundary. API error handling does not expose raw exception tracebacks.
+- **Build and change controls:** strict deployment configuration and asset-integrity
+  verification, fail-closed startup/build guards, locked frontend installs, Python
+  dependency pins, complete application/auditor package audits in CI, read-only CI
+  permissions, action SHA pins and protected-branch PR checks. GitHub secret scanning,
+  push protection and Dependabot settings are recorded in the Phase 7E evidence.
+
+### Deployment revisions and Node failure resolution
+
+| Evidence | Status and source |
+| --- | --- |
+| Render backend | Owner-confirmed Live on Free at `dbeecb1` |
+| Vercel frontend | Owner-confirmed Ready on Hobby at `871b8f41cd011eb0f91a9f5fcd6aed310edcac71` |
+| Production-origin change | `e65633b`, merged through PR #8; pre/post-merge backend and frontend CI passed, owner-confirmed |
+| Diagnostic correction | `6964623`, merged through PR #9 into `871b8f41cd011eb0f91a9f5fcd6aed310edcac71`; merge owner-confirmed, ancestry independently checked locally |
+| Backend compatibility | Local comparison found no changes in the relevant backend application/security modules, dependency specifications or `render.yaml` between `dbeecb1` and `871b8f4` |
+| Hosted Node version | Owner-reported successful build used **24.22.3**, with successful preflight; local tested Node remains **24.23.0** |
+
+The Production build of `23b3cd8` failed with the old generic preflight error;
+its actual Node version was not established. The owner subsequently confirmed that
+`871b8f4` failed with `DEPLOY_NODE_VERSION`, explicitly reporting **Node 26.13.1**
+and **Vercel CLI 68.6.0**. The verifier correctly requires Node major 24. After
+selecting **Node 24.x** in Vercel's dashboard, redeploying that same commit succeeded
+using **Node 24.22.3**, without weakening validation. Vercel CLI versions are not
+Node runtime versions. The diagnostic correction prints the actual Node version,
+phase and fixed failure codes/approved field paths without raw environment values,
+configuration dumps or arbitrary exceptions. Rejections still exit nonzero.
+
+The owner confirmed that npm `cache-dir`, esbuild installation-script and bundle-size
+warnings did not prevent the successful deployment. No script approval, dependency
+change or suppression was justified by those warnings. Exact hosted npm/package
+inventory and native-library versions remain separate evidence gaps.
+
+### Verification evidence and its limits
+
+| Layer | Recorded result | Evidence boundary |
+| --- | --- | --- |
+| Phase 7C/7D local | 166 backend tests, 15 frontend security tests, TypeScript/build passed; full Python audits covered 28 application and 29 auditor packages with zero findings; npm audit clean | Saved prior verification, not rerun for closure; native-library/bootstrap limitations remain below |
+| Phase 9A local | 48 startup-guard cases passed, including optimized Python | Earlier recorded focused verification |
+| Phase 9D local | 22 frontend security tests and production-origin preflight/build/postbuild passed | Includes unchanged CI-placeholder compatibility |
+| Diagnostic correction local | 24 tests passed, 0 failed/skipped, including original 22; safe diagnostics, rejection and sentinel redaction covered | No claim that local tests reproduced Vercel's runtime selection |
+| Hosted CI | Run #2 logs/tests/audits manually reviewed by owner; protected PR #5 and resulting main run #8 succeeded; subsequent Phase 8/9A/9D CI successes owner-confirmed | Detailed later logs were not independently inspected; PR #9 merge alone is not a separate detailed log review |
+| Production browser | Normal website functionality and clean console confirmed by owner | Does not establish PDF visual inspection or every error/cancellation/browser case |
+| Phase 9F live HTTP | 34 sequential controlled HTTPS requests: 8 frontend, 26 backend, including 3 health requests | Independently observed; one PDF generated; stopped report-rate probing at first rejection; no load test |
+
+Phase 9F's observed results:
+
+| Control/workflow | Expected and actual result |
+| --- | --- |
+| HTTPS | Both origins negotiated certificate-verified TLS 1.3 |
+| Frontend headers | Exact approved CSP and all five policy headers on tested HTML, assets and 404s; frontend HSTS present |
+| Backend headers | `no-store`, `nosniff`, `no-referrer` and generated request IDs on tested success/error responses |
+| CORS | Exact frontend origin allowed; report preflight 200; disallowed origin/method/header preflights 400; ordinary OPTIONS 405; no credential permission |
+| Preflight accounting | Allowed and rejected report preflights immediately followed by successful PDF generation, supporting exclusion from report spacing |
+| Scenarios/scans | Secure: 4 nodes/2 edges, zero findings; vulnerable: 3 nodes/2 edges, two findings and one attack path; custom validation/scan successful |
+| Remediation | Bundled vulnerable scenario: two findings reduced to zero by one proposed change |
+| Input rejection | 422 for extra fields in all four input models, 129-character scenario ID, invalid type/port, malformed JSON and nonexistent graph reference |
+| Body boundary | Exactly 524,288 bytes accepted; 524,289 rejected with 413 using Content-Length and client chunked transfer; oversized preflight also 413 |
+| PDF/report spacing | 200, 5,401 bytes, PDF opening/closing markers, correct MIME/attachment filename; immediate repeat 429 with `Retry-After: 30` exposed through CORS |
+| Health/errors | Health 200 before/after report rejection; unknown API route 404; tested error responses omitted sentinel values and raw validation inputs |
+| Asset consistency | All three published HTML/JS/CSS hashes matched the live manifest; manifest policy/origin matched repository; JS contained confirmed backend origin |
+| Routing/cache | Extensionless route served correct HTML; missing hashed asset, `.js` and frontend `/api/...` paths returned plain-text 404 with `no-cache`; hashed assets immutable for one year; HTML/manifest `no-cache` |
+
+Public static Vercel files included `Access-Control-Allow-Origin: *`; this does not
+change backend exact-origin CORS. Manifest hashes establish same-deployment
+consistency, not an independent signed supply-chain attestation. Client chunking
+was verified end-to-end for rejection; provider forwarding/reframing was not observed.
+No blocking defect was found in the tested behaviours. No new tests, audits,
+production requests or installations were performed to write this closure record.
+
+### Outstanding limitations and unavailable production evidence
+
+- **Shared limits/client IP:** Render client-IP trust remains unverified. Keep
+  `trust_client_address=False` and `--no-proxy-headers`; never trust arbitrary
+  forwarded headers or enable unrestricted forwarded-IP trust. Users currently
+  share the unknown-client 30/minute cap, endpoint allowances and report spacing.
+  A future trust change needs separately approved proxy-chain and spoofing tests.
+- **Capacity:** one process/worker only; counters reset on restart/cold start.
+  Free-tier cold starts, quotas and ephemeral storage can affect availability.
+  No cold start was deliberately forced. The limiter is not distributed and is
+  not complete DDoS, slow-upload or network-resource-exhaustion protection.
+- **Unexercised live gates:** aggregate/other endpoint quotas were not exhausted;
+  PDF concurrency, cancellation, busy 503, failure cleanup and later recovery
+  were not demonstrated live. Existing local regression evidence is distinct.
+- **Manual gaps:** production PDF visual/content inspection is not confirmed.
+  Normal functionality/clean console does not prove every timeout, cancellation,
+  iframe/permission, preflight-cache or cross-origin internal-error case.
+- **Hosted inventory/logs:** actual Render Python/pip/package inventory, setuptools
+  absence, TLS linkage/native libraries, runtime worker count and provider-log
+  redaction were not independently inspected. Configured values and successful
+  responses are not installed-inventory evidence. Do not add public debug endpoints
+  or expose environment dumps to collect it; use available existing owner logs.
+- **Provider controls/errors:** current dashboard settings/billing were not
+  independently re-read in Phase 9F. Arbitrary provider failure pages and live 500
+  sanitization were not exercised; no deliberate crashes were induced.
+- **Transport gap:** backend HSTS was not observed. HTTP-to-HTTPS redirects were
+  not tested because probes were restricted to approved HTTPS origins. Treat HSTS
+  as a future reviewed hardening item, not a claim that HTTPS failed.
+- **Supply chain/model limits:** historical clean package audits do not establish
+  current absence of vulnerabilities, audit native runtimes or prove all malicious
+  packages absent. Retain the Phase 7C xz/liblzma, Node/OpenSSL and bootstrap-tooling
+  caveats. Simplified graph analysis is not a real-cloud audit or exploitation test.
+
+### Future deployment, maintenance and recovery
+
+1. Start an approved change on a separate branch from clean, synchronized `main`.
+   Preserve local environments/backups and untracked files. Review and stage only
+   intended files; use a PR with both required CI jobs and no protection bypass.
+   Any additional commit needs checks on that revision. Merge only after approval.
+2. For dependency/Dependabot PRs, identify security versus routine updates, read
+   advisories/release notes and review exact manifest/lockfile/constraint changes.
+   Passing CI is necessary, not automatic merge permission. Preserve complete
+   Python/npm audit coverage, SHA pins, CSP and npm script restrictions; investigate
+   failures instead of using audit ignores, `npm audit fix` or blind script approval.
+   Review runtime/native-library updates separately. Do not infer current status
+   or security classification from the historical Vite/Cytoscape branch reports.
+3. Before an explicitly approved manual deployment, record the exact merged SHA
+   and provider settings. Keep Free/Hobby plans, automatic deployments/Blueprint
+   sync/previews off, Node 24.x, one backend worker and exact production origins.
+   Verify the relevant CI result; never deploy its placeholder-origin artifact.
+   Confirm budget/eligibility and any required account action before proceeding.
+4. Deploy only the approved component/revision. Changing the backend origin requires
+   reviewed frontend CSP/test changes plus matching Production environment configuration;
+   changing the frontend origin requires the matching exact Render CORS allowlist.
+   Changing an environment variable alone does not update an existing static build.
+   Require preflight, TypeScript/Vite and postbuild to succeed. Record actual runtime
+   versions from available logs; a version mismatch requires review, not bypass.
+5. Verify health and the affected workflow with bounded sequential requests and
+   browser checks after a deployment. Respect Retry-After and cold-start delays;
+   stop at sufficient evidence. Do not add keep-alive traffic or repeat unrelated
+   installation/migration suites merely for documentation.
+6. On failure, retain sanitized logs, failed SHA and prior settings; keep automatic
+   deployment off. Obtain approval to restore a previously verified compatible
+   deployment or suspend service. Check its origins, security policy and dependency
+   risks before rollback; an older artifact is not automatically safe. Use a reviewed
+   revert PR for source changes. Never weaken guards, force-push/reset, overwrite
+   backups or upgrade to a paid plan as recovery. Reverify after recovery.
+
+No provider actions, code/dependency changes, documentation commits or deployments
+are authorized merely by these maintenance instructions. Production delivery and
+the accepted Phase 9F results are recorded with the above limitations; additional
+hardening or evidence collection needs its own approved scope.
+
 ## Features
 
 - Predefined **Secure** and **Vulnerable** scenarios.
@@ -45,7 +253,7 @@ Validated Scenario
     -> proposed JSON and PDF outputs
 ```
 
-The React frontend calls the FastAPI endpoints through Vite's local `/api` proxy. The backend validates every custom Scenario before building a directed multigraph, allowing multiple connections between the same two resources. Remediation and reporting reuse the same analysis pipeline so their before/after results follow the same rule and path semantics.
+During local development, the React frontend calls FastAPI through Vite's `/api` proxy; production calls the confirmed Render HTTPS origin directly. The backend validates every custom Scenario before building a directed multigraph, allowing multiple connections between the same two resources. Remediation and reporting reuse the same analysis pipeline so their before/after results follow the same rule and path semantics.
 
 See [Architecture](docs/ARCHITECTURE.md) for module responsibilities and request lifecycles, and [Demo guide](docs/DEMO.md) for a 5–7 minute walkthrough.
 
@@ -164,7 +372,7 @@ running worker releases its own guard in `finally`, including on failure. A
 cancelled request cannot release a newer request's guard. Retry hints do not
 guarantee capacity will be available when the client retries.
 
-**Client identity and pending Phase 9 verification:** the application ignores raw
+**Client identity — still unverified in production:** the application ignores raw
 forwarding headers and defaults `app.state.trust_client_address` to `False`, so
 all requests use the shared unknown identity until the operator explicitly
 trusts the ASGI address source. With that flag enabled before serving, it accepts
@@ -179,8 +387,8 @@ python -c 'import main, uvicorn; main.app.state.trust_client_address = True; uvi
 ```
 
 Do not enable proxy-header trust for arbitrary senders or use
-`--forwarded-allow-ips="*"` without a verified trust model. During authorized
-Phase 9 deployment, establish the actual Render transport peer and proxy chain,
+`--forwarded-allow-ips="*"` without a verified trust model. Before any separately
+approved change to client identity, establish the Render transport peer and proxy chain,
 verify whether direct backend access is possible, and determine how the edge
 handles supplied forwarding headers. Test two known client networks and forged
 headers, configure only the verified trust boundary, and repeat the tests.
@@ -279,8 +487,9 @@ Unknown clients still share allowances; multiple users may reach shared caps.
 Rejected preflights can appear as network failures to browser JavaScript.
 Provider-generated responses may lack application CORS headers. Application-generated
 unexpected 500 responses now receive the active Starlette CORS policy and generic JSON. A network failure is not
-proof of a cold start. Actual Render/Vercel HTTPS communication and Render client-IP
-trust remain unverified until authorized deployment (client-IP verification: Phase 9).
+proof of a cold start. Phase 9F verified live HTTPS, exact CORS and representative
+responses; normal functionality and a clean console are owner-confirmed. Render
+client-IP trust and live internal-error behaviour remain unverified.
 
 ### Production-safe errors, headers, and logging
 
@@ -346,10 +555,11 @@ tracebacks and verbose startup messages for minimal records; debug with syntheti
 local reproductions. Do not enable telemetry exporters or alternate raw log handlers
 without reviewing their data collection separately.
 
-Phase 4 browser acceptance remains outstanding. Verify readable cross-origin 500
-responses and X-Request-ID, PDF downloads, preflight caching, and the real log stream
-manually. Provider-generated errors, HTTPS/HSTS ownership and Render client-IP trust
-remain production verification tasks (client-IP trust: Phase 9).
+Phase 7D local browser acceptance and later production functionality are
+owner-confirmed. Phase 9F independently verified representative headers, CORS,
+request IDs and PDF response/download metadata. Production PDF visual inspection,
+cross-origin 500 behaviour, preflight caching, provider logs/errors, backend HSTS
+and Render client-IP trust retain the evidence gaps listed in the closure record.
 
 ### Frontend Content Security Policy (Phase 6)
 
@@ -436,25 +646,27 @@ Manual acceptance has three distinct stages:
    (or an explicitly controlled HTTPS test backend), not the non-live example.
 3. Actual deployment: repeat full workflows and CSP checks against the real HTTPS
    API, verify CORS and request-ID visibility, asset caching, provider error pages,
-   and final headers on deployed responses. Retain the outstanding Phase 4/5 checks.
+   and final headers on deployed responses. Phase 9F results and the remaining
+   manual/error-path gaps are distinguished in the closure record above.
 
-No Vercel configuration was created in Phase 6. Phase 8 adds the configuration
-described below; Phase 9D binds the backend origin confirmed by the owner.
-Transfer the reviewed policy into literal frontend/vercel.json header rules before
+No Vercel configuration was created in Phase 6. Phase 8 subsequently added the
+configuration below, and Phase 9D bound the owner-confirmed backend origin in
+literal `frontend/vercel.json` header rules. Preserve that reviewed policy before
 deployment configuration is processed. Static JSON does not substitute
 VITE_API_BASE_URL automatically. Require
 an exact comparison of all five header values with the build manifest before every
 deployment, plus the resource-specific cache rules and matching runtime origin.
 Do not generate the active vercel.json late in the application build and assume it
-will be reread. No account, GitHub integration, deployment or paid feature is needed
-for this phase. Hosting HSTS/TLS behavior remains a deployment verification item.
+will be reread. Phase 9F later verified TLS for both origins and frontend HSTS;
+backend HSTS was not observed and HTTP redirects remain untested.
 
 ### Phase 8 deployment configuration — origins bound in Phase 9D
 
-These files prepare a public MVP on Render Free and Vercel Hobby; they do not
-create accounts, connect GitHub, provision resources or deploy anything. Phase 9
-requires separate approval, including any initial build triggered by creation.
-The application, dependency pins and GitHub workflow are unchanged.
+These files were prepared in Phase 8 and subsequently used for the approved
+Render Free/Vercel Hobby deployment. The historical provisioning sequence below
+is retained for reference; do not repeat resource creation. Use the current
+closure record above for deployed revisions, evidence and future maintenance.
+Any new provisioning or deployment still requires separate approval.
 
 #### Budget and provider controls
 
@@ -482,7 +694,8 @@ Vercel uses project root `frontend`, `dist` output, and
 `git.deploymentEnabled: false` for all branches, including Dependabot and PR
 branches. This disables automatic Git deployments, not an explicitly requested
 initial import/deployment. Do not add deploy hooks or prebuilt-artifact uploads
-that bypass the approved build checks. No provider connection is made in Phase 8.
+that bypass the approved build checks. No provider connection was made in Phase 8;
+the later owner-authorized hosting setup is recorded below.
 
 #### Runtime and backend configuration
 
@@ -499,14 +712,14 @@ with **one worker**, proxy headers disabled, access logs/server header disabled,
 and the existing logging configuration. Health checks use `/api/health`.
 The existing unknown-client bucket, service limits, 512 KiB body limit, model
 validation and PDF guard remain unchanged. Client-IP trust remains false until
-the actual Render proxy chain is verified in Phase 9.
+the actual Render proxy chain is verified in a separately approved follow-up.
 
 Select **Node 24.x** in Vercel's project settings; the verifier rejects other
 majors. Vercel controls minor/patch updates, so this does not promise the local
 24.23.0 build. Record actual Node/npm versions in provider build evidence. Likewise,
 Render's Linux Python and linked OpenSSL/native libraries are not the private Mac
 installation. Provider runtime compatibility, pip inventory/setuptools absence,
-TLS linkage and known native-library limitations need Phase 9 evidence. Do not
+TLS linkage and known native-library limitations still need hosted evidence. Do not
 silently change dependency pins or install a new runtime to mask a failure.
 
 #### Mandatory frontend deployment checks
@@ -539,8 +752,9 @@ Unmatched `/assets`, `/api`, dotted and percent-encoded paths return 404 with
 Missing assets therefore cannot receive successful HTML with immutable caching.
 Vercel still supports but deprecates the `filesystem` route handle. It is used
 here to distinguish existing hashed assets from missing ones before fallback.
-Do not replace this ordered policy with a blanket SPA rewrite. Provider-generated
-errors and actual CDN header/cache behaviour still require live Phase 9 checks.
+Do not replace this ordered policy with a blanket SPA rewrite. Phase 9F verified
+the representative live routes, headers and cache behaviour listed above; arbitrary
+provider-generated failure responses remain unverified.
 
 GitHub CI keeps its unchanged `npm run build` and `https://backend.example.test`
 placeholder. Deployment preflight rejects that placeholder. The existing CI-run
@@ -549,7 +763,11 @@ there is no CI environment flag that skips deployment verification. An authorize
 administrator can still change the provider configuration, so confirm the actual
 build log executes both gates before accepting a deployment.
 
-#### Safe Phase 9 order and rollback
+#### Historical Phase 9 provisioning order and rollback
+
+Provisioning and deployment have completed; this sequence records the original
+safety gates. Do not recreate accounts/resources or reset working configuration.
+For future changes use the maintenance/recovery instructions in the closure record.
 
 1. Obtain separate approval for provider access, free-resource creation and any
    initial deployment attempts. Confirm eligibility, no payment methods, selected
@@ -574,13 +792,14 @@ build log executes both gates before accepting a deployment.
 
 Phase 8 used `connect-src 'none'` to block deployment before origin confirmation.
 Phase 9D binds the exact confirmed backend origin; missing or mismatched build
-environment values still fail preflight. No live frontend verification is implied.
+environment values still fail preflight. Origin binding alone did not establish
+live behaviour; later Phase 9F production results are recorded above.
 If a deployment fails, keep automatic deployments off and retain logs/configuration
 evidence. Restore a previously approved deployment only after checking that its
 origins and policies still match, or suspend the service until a reviewed fix is
 ready. Never weaken CSP/CORS, bypass CI or upgrade to a paid plan as recovery.
 
-Configuration verification uses the current official
+Phase 8 configuration verification used the official
 [Render schema](https://render.com/schema/render.yaml.json) and
 [Vercel schema](https://openapi.vercel.sh/vercel.json), plus semantic checks against
 the [Render Blueprint specification](https://render.com/docs/blueprint-spec),
@@ -606,7 +825,8 @@ env -u VITE_API_BASE_URL PATH="$HOME/.local/share/cloud-security-phase7c/nvm/ver
 
 ### Phase 9D production origins and hosting evidence
 
-Confirmed by the owner:
+Historical checkpoint, superseded by the Phase 9E/9F closure evidence above.
+Confirmed by the owner at Phase 9D:
 
 - Frontend: `https://cloud-security-visualiser.vercel.app`
 - Backend: `https://cloud-security-visualiser.onrender.com`
@@ -630,8 +850,9 @@ both successful CLI preflight and rejection of missing, empty, CI-placeholder or
 other Render origins. Existing weakened-policy, routing, cache and asset-integrity
 rejections remain. Ordinary GitHub CI builds retain their placeholder origin.
 
-After separate approval, in Vercel open this project → Settings → Environment
-Variables. Add or edit `VITE_API_BASE_URL` with the exact value
+The owner subsequently configured this value successfully; do not add it again.
+For an approved future correction, open Vercel project → Settings → Environment
+Variables and review `VITE_API_BASE_URL` against the exact value
 `https://cloud-security-visualiser.onrender.com` (no quotes, path or trailing slash).
 Select **Production only**, save, and decline any redeploy prompt. This public
 API origin is compiled into the browser bundle; it is not a secret. The saved
@@ -650,7 +871,8 @@ Initial Vercel install warnings do not currently justify a repository change:
   the lockfile. Current npm policy can block an unapproved install script with a
   warning. esbuild documents that its optional platform binary can still work
   without the install script. The initial preflight failure prevented a hosted
-  Vite build, so hosted compatibility remains unverified. Do not approve scripts,
+  Vite build; Phase 9E subsequently succeeded, owner-confirmed, with the warning
+  still non-blocking. Do not approve scripts,
   disable protections or change dependencies merely to remove the warning. If a
   later approved build fails, inspect its exact npm version, policy and binary
   availability and obtain approval before any required change.
@@ -663,14 +885,16 @@ passed preflight, TypeScript checking, production build and postbuild with the
 confirmed backend origin in a temporary copy using existing dependencies. Local
 `frontend/dist` was preserved. The existing large-bundle warning remains.
 
-Actual provider routing, headers, caching, runtimes, deployment controls and
-client-IP trust remain pending live verification; keep proxy-header trust disabled.
+Phase 9F subsequently verified representative live routing, headers and caching.
+Hosted runtime inventory, current dashboard controls and client-IP trust retain
+the evidence limits in the closure record; keep proxy-header trust disabled.
 
 Automated tests exercise the actual Vite preview middleware with real HTTP request
 and response objects but substitute the TCP listener. They are not live-server or
 browser tests. A successful build does not prove Cytoscape, downloads or other
-workflows function under browser-enforced CSP. Browser compatibility remains open
-until manual evidence exists; policy changes require explicit review.
+workflows function under browser-enforced CSP. The owner later confirmed normal
+production functionality and a clean console; PDF visual inspection and other
+unconfirmed cases remain open. Policy changes require explicit review.
 
 ### 5. Run checks
 
@@ -1019,10 +1243,10 @@ with that screenshot, but alone does not prove the absence of all classic rules.
 
 Remaining evidence limits:
 
-- Hosted run #2 preceded verification of these restrictions. A real documentation
-  PR must still demonstrate both required jobs passing and the normal merge path
-  without bypass. Verify the check publisher against integration ID `15368` in
-  that PR; the supplied report contains the ID, not the app's display name.
+- Hosted run #2 preceded verification of these restrictions. PR #5 subsequently
+  demonstrated the required-check and ordinary merge workflow, owner-confirmed
+  below. The supplied ruleset report contains integration ID `15368`; its app
+  display name was not independently retrieved.
 - A same-repository PR does not exercise the external-fork approval policy.
 - One Dependabot auto-triage rule is enabled in the screenshot, but its criteria
   and dismissal behaviour were not supplied. Dependency coverage of constraints
@@ -1037,14 +1261,20 @@ Remaining evidence limits:
   does not refresh those branch statuses. No update code was investigated and
   neither branch was modified, merged or deleted.
 
-Phase 7E remains incomplete until the documentation PR and its resulting `main`
-run are verified. Record the PR URL, tested commit, CI run URLs and conclusions;
-do not substitute an earlier successful run for checks on the latest PR revision.
+Phase 7E closure was accepted by the owner after
+[PR #5](https://github.com/anupamR27/cloud-security-visualiser/pull/5): documentation
+commit `926328b`, both required PR checks passed (backend 39 seconds, frontend
+18 seconds), and normal merge without bypass produced `7b3f117`. The owner also
+confirmed main workflow run #8 succeeded in 1 minute 12 seconds (backend 1 minute
+9 seconds, frontend 20 seconds). These are user-confirmed job/merge statuses;
+detailed run #8 logs were not independently inspected. The completed branch was
+safely cleaned up. Future PRs require checks on their own latest revisions.
 
 #### Normal development and emergency recovery
 
 Work on a separate branch, review the diff, and commit only intended files.
-For this first PR, use `docs/phase7e-verification` and stage only `README.md`, never
+The first documentation PR used `docs/phase7e-verification`; it is completed.
+For future work choose a new task branch and stage only approved files, never
 `git add .`. Push that branch and open a PR targeting `main` only after approval.
 A branch keeps proposed edits separate; a commit saves them; a PR requests their
 review and CI checks before they enter `main`. Check the PR's Files changed tab,
@@ -1111,8 +1341,9 @@ The Phase 7B findings included:
 - Python 3.11.9 is an outdated patch. Node 24.22.2 also predates newer security fixes.
 
 No remediation was applied in Phase 7B. Phase 7C subsequently verified the
-replacement environments described below. The existing project environments
-still retain their original versions and findings pending approved migration.
+replacement environments described below, and Phase 7D completed the approved
+local migration. Preserved original rollback environments retain their earlier
+versions and findings; they are not the normal development environments.
 
 Python 3.11.18 is source-only: official 3.11 binary installers ended at 3.11.9.
 Its source build, private TLS library and dependency wheels were verified on this
@@ -1135,8 +1366,9 @@ application functionality under production CSP, Render proxy/client-IP trust,
 request timeout handling and direct deployed-backend request-size verification.
 Existing automated body-size tests and manual frontend file-size rejection are
 separate evidence. Earlier user-verified local workflows remain recorded; they
-were not repeated as browser tests here. **Phase 7 is not complete while these
-phase-specific vulnerability and remote CI checks remain open.**
+were not repeated as browser tests at that checkpoint. Phase 7C/7D/7E later closed
+their approved scopes with documented limitations. Current production evidence
+and remaining gaps are consolidated in the Phase 9G closure record above.
 
 ### Phase 7C isolated verification and maintenance
 
@@ -1278,7 +1510,8 @@ can affect these shared dependencies even though this installation changed none.
   79.0.1. They are bootstrap tooling, not the two clean audited environments.
   Do not use the base interpreter's pip to install application packages. Every
   newly created venv needs the explicit pip upgrade and setuptools removal above.
-  Existing project environments also retain their original findings until migration.
+  The original rollback environment retains its findings; Phase 7D migrated normal
+  development to a separate hardened environment without deleting that backup.
 
 Package audits cover installed Python/npm packages, not all native code, bundled
 runtime components or the OS. The runtime as a whole is not declared vulnerability-free.
