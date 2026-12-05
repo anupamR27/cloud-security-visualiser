@@ -1,7 +1,7 @@
 import { after, before, describe, test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, rm, mkdir, cp, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -318,6 +318,134 @@ describe('deployment configuration', () => {
       await writeFile(extra, 'unexpected')
       assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, '--postbuild', deploymentDirectory))
     } finally { await writeFile(path, original); await rm(extra, { force: true }) }
+  })
+
+  test('diagnostic codes distinguish origins, key sets and every approved policy leaf', () => {
+    const sentinel = 'SENTINEL_PRIVATE_VALUE_9E'
+    const expect = (value, origin, code, field = '') => assert.throws(
+      () => verifyDeploymentConfig(value, origin, '--preflight'),
+      error => {
+        assert.equal(error.code, code)
+        assert.equal(error.field, field)
+        assert.doesNotMatch(error.stack, /SENTINEL_PRIVATE_VALUE_9E/)
+        assert.equal(Object.hasOwn(error, 'actual'), false)
+        assert.equal(Object.hasOwn(error, 'expected'), false)
+        return true
+      },
+    )
+    expect(deploymentConfig, undefined, 'DEPLOY_ORIGIN_MISSING')
+    expect(deploymentConfig, '', 'DEPLOY_ORIGIN_EMPTY')
+    expect(deploymentConfig, '   ', 'DEPLOY_ORIGIN_EMPTY')
+    expect(deploymentConfig, sentinel, 'DEPLOY_ORIGIN_INVALID')
+    expect(deploymentConfig, originA, 'DEPLOY_ORIGIN_PROVIDER')
+    expect(deploymentConfig, 'https://other.onrender.com', 'DEPLOY_ORIGIN_MISMATCH', 'config.routes[0].headers.Content-Security-Policy')
+    const extra = structuredClone(deploymentConfig)
+    extra[sentinel] = sentinel
+    expect(extra, deploymentOrigin, 'DEPLOY_CONFIG_KEYS', 'config')
+    const missing = structuredClone(deploymentConfig)
+    delete missing.$schema
+    expect(missing, deploymentOrigin, 'DEPLOY_CONFIG_KEYS', 'config')
+    const nested = structuredClone(deploymentConfig)
+    nested.routes[0].headers[sentinel] = sentinel
+    expect(nested, deploymentOrigin, 'DEPLOY_CONFIG_KEYS', 'config.routes[0].headers')
+    // Derive mutations from the trusted fixture; no acceptance condition is skipped.
+    function visit(value, keys = [], field = 'config') {
+      if (value && typeof value === 'object') {
+        for (const key of Object.keys(value)) visit(value[key], [...keys, key], Array.isArray(value) ? `${field}[${key}]` : `${field}.${key}`)
+      } else {
+        const changed = structuredClone(deploymentConfig)
+        let parent = changed
+        for (const key of keys.slice(0, -1)) parent = parent[key]
+        parent[keys.at(-1)] = sentinel
+        expect(changed, deploymentOrigin, 'DEPLOY_CONFIG_MISMATCH', field)
+      }
+    }
+    visit(deploymentConfig)
+    assert.throws(() => verifyDeploymentConfig(deploymentConfig, deploymentOrigin, sentinel), { code: 'DEPLOY_MODE' })
+  })
+
+  test('real CLI reports safe phase-specific diagnostics and nonzero rejection status', async () => {
+    await mkdir(resolve(temp, 'diagnostic-cli/scripts'), { recursive: true })
+    const fixture = await realpath(resolve(temp, 'diagnostic-cli'))
+    await mkdir(resolve(fixture, 'src'), { recursive: true })
+    for (const name of ['scripts/verify-deployment-config.mjs', 'src/api.ts', 'security-policy.ts', 'package.json']) {
+      await cp(resolve(root, name), resolve(fixture, name))
+    }
+    await cp(deploymentDirectory, resolve(fixture, 'dist'), { recursive: true })
+    const configPath = resolve(fixture, 'vercel.json')
+    const manifestPath = resolve(fixture, 'dist/security-headers.json')
+    const sentinel = 'SENTINEL_PRIVATE_VALUE_9E'
+    const run = (mode, origin = deploymentOrigin, preload = '') => {
+      const env = { ...process.env, VITE_API_BASE_URL: origin, UNUSED_SECRET: sentinel }
+      if (origin === null) delete env.VITE_API_BASE_URL
+      const args = preload ? ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] : []
+      return spawnSync(process.execPath, [...args, resolve(fixture, 'scripts/verify-deployment-config.mjs'), ...mode], { encoding: 'utf8', env, cwd: temp })
+    }
+    const rejected = (result, phase, code, field = '') => {
+      assert.equal(result.status, 1)
+      assert.equal(result.stderr.trim(), `Deployment blocked (${phase}): ${code}${field ? `: ${field}` : ''}`)
+      assert.match(result.stdout, /Node /)
+      assert.ok(!(result.stdout + result.stderr).includes(sentinel))
+      assert.ok(!(result.stdout + result.stderr).includes(deploymentOrigin))
+    }
+    rejected(run(['--preflight']), 'preflight', 'DEPLOY_CONFIG_READ')
+    await writeFile(configPath, '{' + sentinel)
+    rejected(run(['--preflight']), 'preflight', 'DEPLOY_CONFIG_JSON')
+    await writeFile(configPath, JSON.stringify(deploymentConfig))
+    for (const phase of ['preflight', 'postbuild']) {
+      const success = run(['--' + phase])
+      assert.equal(success.status, 0, success.stderr)
+      assert.match(success.stdout, new RegExp(`Node ${process.versions.node.replaceAll('.', '\\.')}\\b`))
+      assert.ok(!success.stdout.includes(deploymentOrigin))
+      rejected(run(['--' + phase], null), phase, 'DEPLOY_ORIGIN_MISSING')
+      rejected(run(['--' + phase], ''), phase, 'DEPLOY_ORIGIN_EMPTY')
+      rejected(run(['--' + phase], sentinel), phase, 'DEPLOY_ORIGIN_INVALID')
+      rejected(run(['--' + phase], 'https://other.onrender.com'), phase, 'DEPLOY_ORIGIN_MISMATCH', 'config.routes[0].headers.Content-Security-Policy')
+    }
+    rejected(run([sentinel]), 'invocation', 'DEPLOY_MODE')
+    rejected(run(['--preflight', sentinel]), 'preflight', 'DEPLOY_ARGUMENTS')
+    const wrongNode = run(['--preflight'], deploymentOrigin, 'Object.defineProperty(process.versions, "node", { value: "22.0.0" })')
+    rejected(wrongNode, 'preflight', 'DEPLOY_NODE_VERSION')
+    assert.match(wrongNode.stdout, /Node 22\.0\.0/)
+    rejected(run(['--preflight'], deploymentOrigin, `process.env = new Proxy(process.env, { get(target, key) { if (key === 'VITE_API_BASE_URL') throw new Error('${sentinel}'); return target[key] } })`), 'preflight', 'DEPLOY_UNEXPECTED')
+    const altered = structuredClone(deploymentConfig)
+    altered.routes[0].headers['Content-Security-Policy'] = sentinel
+    await writeFile(configPath, JSON.stringify(altered))
+    rejected(run(['--preflight']), 'preflight', 'DEPLOY_CONFIG_MISMATCH', 'config.routes[0].headers.Content-Security-Policy')
+    await writeFile(configPath, JSON.stringify({ ...deploymentConfig, [sentinel]: sentinel }))
+    rejected(run(['--preflight']), 'preflight', 'DEPLOY_CONFIG_KEYS', 'config')
+    await writeFile(configPath, JSON.stringify(deploymentConfig))
+    const originalManifest = await readFile(manifestPath)
+    await rm(manifestPath)
+    rejected(run(['--postbuild']), 'postbuild', 'DEPLOY_MANIFEST_READ')
+    await writeFile(manifestPath, '{' + sentinel)
+    rejected(run(['--postbuild']), 'postbuild', 'DEPLOY_MANIFEST_JSON')
+    for (const [change, code] of [
+      [m => { m[sentinel] = sentinel }, 'DEPLOY_MANIFEST_KEYS'],
+      [m => { m.version = sentinel }, 'DEPLOY_MANIFEST_VERSION'],
+      [m => { m.apiOrigin = sentinel }, 'DEPLOY_MANIFEST_ORIGIN'],
+      [m => { m.headers['Content-Security-Policy'] = sentinel }, 'DEPLOY_MANIFEST_HEADERS'],
+      [m => { m.files = null }, 'DEPLOY_MANIFEST_FILES'],
+      [m => { delete m.files['index.html'] }, 'DEPLOY_MANIFEST_INDEX'],
+      [m => { m.files = { 'index.html': m.files['index.html'] } }, 'DEPLOY_MANIFEST_SCRIPT'],
+      [m => { m.files[sentinel] = 'a'.repeat(64) }, 'DEPLOY_ASSET_NAME'],
+      [m => { m.files['index.html'] = sentinel }, 'DEPLOY_ASSET_HASH_FORMAT'],
+      [m => { m.files['index.html'] = '0'.repeat(64) }, 'DEPLOY_ASSET_HASH'],
+      [m => { m.buildId = sentinel }, 'DEPLOY_BUILD_ID'],
+    ]) {
+      const manifest = JSON.parse(originalManifest)
+      change(manifest)
+      await writeFile(manifestPath, JSON.stringify(manifest))
+      rejected(run(['--postbuild']), 'postbuild', code)
+    }
+    await writeFile(manifestPath, originalManifest)
+    await writeFile(resolve(fixture, 'dist', sentinel), sentinel)
+    rejected(run(['--postbuild']), 'postbuild', 'DEPLOY_OUTPUT_FILES')
+    await rm(resolve(fixture, 'dist', sentinel))
+    await writeFile(resolve(fixture, 'dist/index.html'), sentinel)
+    rejected(run(['--postbuild']), 'postbuild', 'DEPLOY_ASSET_HASH')
+    await rm(resolve(fixture, 'dist/index.html'))
+    rejected(run(['--postbuild']), 'postbuild', 'DEPLOY_ASSET_STAT')
   })
 
   test('configured route order serves assets, rejects missing files and limits SPA fallback', () => {
